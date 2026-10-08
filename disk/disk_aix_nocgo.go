@@ -5,8 +5,8 @@ package disk
 
 import (
 	"context"
+	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
@@ -50,94 +50,53 @@ func IOCountersWithContext(_ context.Context, names ...string) (map[string]IOCou
 }
 
 func PartitionsWithContext(ctx context.Context, _ bool) ([]PartitionStat, error) {
-	out, err := invoke.CommandWithContext(ctx, "mount")
+	mounts, err := aixMounts()
 	if err != nil {
 		return nil, err
 	}
-	return parseAIXMount(string(out)), nil
+	names := vfsNames(ctx)
+	var ret []PartitionStat
+	for _, m := range mounts {
+		fstype := names[m.GfsType]
+		if ignoreFSType[fstype] {
+			continue
+		}
+		ret = append(ret, PartitionStat{
+			Device:     m.Object,
+			Mountpoint: m.Stub,
+			Fstype:     fstype,
+			Opts:       strings.Split(m.Args, ","),
+		})
+	}
+	return ret, nil
 }
 
 func GetMountFSTypeWithContext(ctx context.Context, mp string) (string, error) {
-	out, err := invoke.CommandWithContext(ctx, "mount")
+	mounts, err := aixMounts()
 	if err != nil {
 		return "", err
 	}
-	return aixMountFSType(string(out), mp), nil
+	for _, m := range mounts {
+		if m.Stub == mp {
+			return vfsNames(ctx)[m.GfsType], nil
+		}
+	}
+	return "", nil
 }
 
-// aixMountFSType returns the vfs of mp in `mount` output. A mount point match
-// is used before a device match. procfs is not skipped here.
-func aixMountFSType(output, mp string) string {
-	var byDevice string
-	for _, line := range strings.Split(output, "\n") {
-		if aixMountSkip(line) {
+// vfsNames maps filesystem type numbers to names from /etc/vfs, as mount does.
+// Each entry line reads "name number mount_helper filsys_helper [remote]".
+func vfsNames(ctx context.Context) map[int32]string {
+	names := map[int32]string{}
+	lines, _ := common.ReadLines(common.HostEtcWithContext(ctx, "vfs"))
+	for _, line := range lines {
+		f := strings.Fields(line)
+		if len(f) < 2 || strings.HasPrefix(f[0], "#") || strings.HasPrefix(f[0], "%") {
 			continue
 		}
-		p, ok := parseAIXMountLine(line)
-		if !ok {
-			continue
-		}
-		if p.Mountpoint == mp {
-			return p.Fstype
-		}
-		if byDevice == "" && p.Device == mp {
-			byDevice = p.Fstype
+		if n, err := strconv.ParseInt(f[1], 10, 32); err == nil {
+			names[int32(n)] = f[0]
 		}
 	}
-	return byDevice
-}
-
-// parseAIXMount reads `mount` with no flags. The dash ruler is wider than the
-// header, so columns come from fields rather than from slicing that ruler.
-// A node name is present only when the line does not start with whitespace.
-// The date is month, day, and time. Everything after that is the option list.
-func parseAIXMount(output string) []PartitionStat {
-	var ret []PartitionStat
-	for _, line := range strings.Split(output, "\n") {
-		if aixMountSkip(line) {
-			continue
-		}
-		p, ok := parseAIXMountLine(line)
-		if !ok || ignoreFSType[p.Fstype] {
-			continue
-		}
-		ret = append(ret, p)
-	}
-	return ret
-}
-
-func aixMountSkip(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" || strings.Contains(trimmed, "mounted over") {
-		return true
-	}
-	return strings.HasPrefix(trimmed, "-")
-}
-
-func parseAIXMountLine(line string) (PartitionStat, bool) {
-	hasNode := line != "" && !unicode.IsSpace(rune(line[0]))
-	fields := strings.Fields(line)
-	base := 0
-	if hasNode {
-		base = 1
-	}
-	// device, mount, vfs, month, day, time
-	if len(fields) < base+6 {
-		return PartitionStat{}, false
-	}
-	var opts []string
-	if len(fields) > base+6 {
-		for _, opt := range strings.Split(strings.Join(fields[base+6:], " "), ",") {
-			opt = strings.TrimSpace(opt)
-			if opt != "" {
-				opts = append(opts, opt)
-			}
-		}
-	}
-	return PartitionStat{
-		Device:     fields[base],
-		Mountpoint: fields[base+1],
-		Fstype:     fields[base+2],
-		Opts:       opts,
-	}, true
+	return names
 }
