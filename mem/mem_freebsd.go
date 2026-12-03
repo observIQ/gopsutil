@@ -13,49 +13,55 @@ import (
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
+// sysctlUint and sysctlRaw read sysctls. Tests replace them.
+var (
+	sysctlUint = common.SysctlUint
+	sysctlRaw  = unix.SysctlRaw
+)
+
 func VirtualMemory() (*VirtualMemoryStat, error) {
 	return VirtualMemoryWithContext(context.Background())
 }
 
 func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
-	pageSize, err := common.SysctlUint("vm.stats.vm.v_page_size")
+	pageSize, err := sysctlUint("vm.stats.vm.v_page_size")
 	if err != nil {
 		return nil, err
 	}
-	physmem, err := common.SysctlUint("hw.physmem")
+	physmem, err := sysctlUint("hw.physmem")
 	if err != nil {
 		return nil, err
 	}
 
-	free, err := common.SysctlUint("vm.stats.vm.v_free_count")
+	free, err := sysctlUint("vm.stats.vm.v_free_count")
 	if err != nil {
 		return nil, err
 	}
-	active, err := common.SysctlUint("vm.stats.vm.v_active_count")
+	active, err := sysctlUint("vm.stats.vm.v_active_count")
 	if err != nil {
 		return nil, err
 	}
-	inactive, err := common.SysctlUint("vm.stats.vm.v_inactive_count")
+	inactive, err := sysctlUint("vm.stats.vm.v_inactive_count")
 	if err != nil {
 		return nil, err
 	}
-	buffers, err := common.SysctlUint("vfs.bufspace")
+	buffers, err := sysctlUint("vfs.bufspace")
 	if err != nil {
 		return nil, err
 	}
-	wired, err := common.SysctlUint("vm.stats.vm.v_wire_count")
+	wired, err := sysctlUint("vm.stats.vm.v_wire_count")
 	if err != nil {
 		return nil, err
 	}
 	var cached, laundry uint64
-	osreldate, _ := common.SysctlUint("kern.osreldate")
+	osreldate, _ := sysctlUint("kern.osreldate")
 	if osreldate < 1102000 {
-		cached, err = common.SysctlUint("vm.stats.vm.v_cache_count")
+		cached, err = sysctlUint("vm.stats.vm.v_cache_count")
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		laundry, err = common.SysctlUint("vm.stats.vm.v_laundry_count")
+		laundry, err = sysctlUint("vm.stats.vm.v_laundry_count")
 		if err != nil {
 			return nil, err
 		}
@@ -71,6 +77,13 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 		Buffers:  buffers,
 		Wired:    wired * p,
 		Laundry:  laundry * p,
+	}
+
+	// Swap is best effort here: a failure leaves SwapTotal and SwapFree at 0
+	// instead of failing the whole call. SwapMemory reports the error.
+	if swapTotal, swapUsed, err := swapTotals(p); err == nil {
+		ret.SwapTotal = swapTotal
+		ret.SwapFree = swapTotal - swapUsed
 	}
 
 	ret.Available = ret.Inactive + ret.Cached + ret.Free + ret.Laundry
@@ -111,30 +124,57 @@ type xswdev11 struct {
 }
 
 func SwapMemoryWithContext(_ context.Context) (*SwapMemoryStat, error) {
-	// FreeBSD can have multiple swap devices so we total them up
-	i, err := common.SysctlUint("vm.nswapdev")
+	pageSize, err := sysctlUint("vm.stats.vm.v_page_size")
+	if err != nil {
+		return nil, err
+	}
+	total, used, err := swapTotals(pageSize)
 	if err != nil {
 		return nil, err
 	}
 
-	if i == 0 {
-		return nil, errors.New("no swap devices found")
+	s := &SwapMemoryStat{Total: total, Used: used, Free: total - used}
+	if total != 0 {
+		s.UsedPercent = float64(used) / float64(total) * 100
 	}
 
-	c := int(i)
-
-	i, err = common.SysctlUint("vm.stats.vm.v_page_size")
-	if err != nil {
-		return nil, err
-	}
-	pageSize := i
-
-	var buf []byte
-	s := &SwapMemoryStat{}
-	for n := 0; n < c; n++ {
-		buf, err = unix.SysctlRaw("vm.swap_info", n)
+	// Paging counters from sys/sys/vmmeter.h. The pgs counters are in pages;
+	// gopsutil reports them in bytes. The fault counters are counts, and
+	// v_io_faults counts the faults that needed I/O (major faults).
+	for _, c := range []struct {
+		name  string
+		dst   *uint64
+		scale uint64
+	}{
+		{"vm.stats.vm.v_swappgsin", &s.Sin, pageSize},
+		{"vm.stats.vm.v_swappgsout", &s.Sout, pageSize},
+		{"vm.stats.vm.v_vnodepgsin", &s.PgIn, pageSize},
+		{"vm.stats.vm.v_vnodepgsout", &s.PgOut, pageSize},
+		{"vm.stats.vm.v_vm_faults", &s.PgFault, 1},
+		{"vm.stats.vm.v_io_faults", &s.PgMajFault, 1},
+	} {
+		v, err := sysctlUint(c.name)
 		if err != nil {
 			return nil, err
+		}
+		*c.dst = v * c.scale
+	}
+
+	return s, nil
+}
+
+// swapTotals returns the total and used swap in bytes, summed over every swap
+// device. Both are 0 when no swap is configured.
+func swapTotals(pageSize uint64) (total, used uint64, err error) {
+	n, err := sysctlUint("vm.nswapdev")
+	if err != nil {
+		return 0, 0, err
+	}
+
+	for i := 0; i < int(n); i++ {
+		buf, err := sysctlRaw("vm.swap_info", i)
+		if err != nil {
+			return 0, 0, err
 		}
 
 		// first, try to parse with version 2
@@ -144,25 +184,17 @@ func SwapMemoryWithContext(_ context.Context) (*SwapMemoryStat, error) {
 			// this is version 1, so try to parse again
 			xsw := (*xswdev11)(unsafe.Pointer(&buf[0]))
 			if xsw.Version != XSWDEV_VERSION11 {
-				return nil, errors.New("xswdev version mismatch(11)")
+				return 0, 0, errors.New("xswdev version mismatch(11)")
 			}
-			s.Total += uint64(xsw.NBlks)
-			s.Used += uint64(xsw.Used)
+			total += uint64(xsw.NBlks)
+			used += uint64(xsw.Used)
 		case xsw.Version != XSWDEV_VERSION:
-			return nil, errors.New("xswdev version mismatch")
+			return 0, 0, errors.New("xswdev version mismatch")
 		default:
-			s.Total += uint64(xsw.NBlks)
-			s.Used += uint64(xsw.Used)
+			total += uint64(xsw.NBlks)
+			used += uint64(xsw.Used)
 		}
-
 	}
 
-	if s.Total != 0 {
-		s.UsedPercent = float64(s.Used) / float64(s.Total) * 100
-	}
-	s.Total *= pageSize
-	s.Used *= pageSize
-	s.Free = s.Total - s.Used
-
-	return s, nil
+	return total * pageSize, used * pageSize, nil
 }
