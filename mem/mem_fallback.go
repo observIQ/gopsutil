@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build (!darwin && !linux && !freebsd && !openbsd && !solaris && !windows && !plan9 && !aix && !netbsd) || (openbsd && ppc64)
+//go:build (!darwin && !linux && !freebsd && !openbsd && !solaris && !windows && !plan9 && !aix && !netbsd && !dragonfly) || (openbsd && ppc64)
 
 package mem
 
