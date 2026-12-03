@@ -111,49 +111,16 @@ func PidsWithContext(_ context.Context) ([]int32, error) {
 	return nil, common.ErrNotImplementedError
 }
 
-func IOCountersWithContext(ctx context.Context, pernic bool) ([]IOCountersStat, error) {
-	netstat, err := exec.LookPath("netstat")
+// IOCountersWithContext reads interface counters from the NET_RT_IFLIST
+// routing sysctl, the data netstat -inbd shows, without running netstat.
+func IOCountersWithContext(_ context.Context, pernic bool) ([]IOCountersStat, error) {
+	ret, err := iflistCounters(3, openbsdIflist)
 	if err != nil {
 		return nil, err
 	}
-	out, err := invoke.CommandWithContext(ctx, netstat, "-inb")
-	if err != nil {
-		return nil, err
-	}
-	out2, err := invoke.CommandWithContext(ctx, netstat, "-ind")
-	if err != nil {
-		return nil, err
-	}
-	out3, err := invoke.CommandWithContext(ctx, netstat, "-ine")
-	if err != nil {
-		return nil, err
-	}
-	iocs := make(map[string]IOCountersStat)
-
-	lines := strings.Split(string(out), "\n")
-	ret := make([]IOCountersStat, 0, len(lines)-1)
-
-	err = ParseNetstat(string(out), "inb", iocs)
-	if err != nil {
-		return nil, err
-	}
-	err = ParseNetstat(string(out2), "ind", iocs)
-	if err != nil {
-		return nil, err
-	}
-	err = ParseNetstat(string(out3), "ine", iocs)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, ioc := range iocs {
-		ret = append(ret, ioc)
-	}
-
 	if !pernic {
 		return getIOCountersAll(ret), nil
 	}
-
 	return ret, nil
 }
 
