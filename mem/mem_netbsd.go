@@ -5,8 +5,6 @@ package mem
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"golang.org/x/sys/unix"
 )
@@ -43,6 +41,8 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 		Wired:    uint64(uvmexp.Wired) * p,
 	}
 
+	uvmSwapFromUvmexp(uvmexp).applyTo(ret)
+
 	ret.Available = ret.Inactive + ret.Cached + ret.Free
 	ret.Used = ret.Total - ret.Available
 	ret.UsedPercent = float64(ret.Used) / float64(ret.Total) * 100.0
@@ -56,33 +56,27 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 	return ret, nil
 }
 
-// Return swapctl summary info
+// SwapMemory returns swap usage and paging counters from uvmexp.
 func SwapMemory() (*SwapMemoryStat, error) {
 	return SwapMemoryWithContext(context.Background())
 }
 
-// Reference: https://man.netbsd.org/swapctl.8
-func SwapMemoryWithContext(ctx context.Context) (*SwapMemoryStat, error) {
-	out, err := invoke.CommandWithContext(ctx, "swapctl", "-sk")
+func SwapMemoryWithContext(_ context.Context) (*SwapMemoryStat, error) {
+	uvmexp, err := unix.SysctlUvmexp("vm.uvmexp2")
 	if err != nil {
-		return &SwapMemoryStat{}, nil
+		return nil, err
 	}
+	return uvmSwapFromUvmexp(uvmexp).swapMemoryStat(), nil
+}
 
-	line := string(out)
-	var total, used, free uint64
-
-	_, err = fmt.Sscanf(line,
-		"total: %d KBytes allocated, %d KBytes used, %d KBytes available",
-		&total, &used, &free)
-	if err != nil {
-		return nil, errors.New("failed to parse swapctl output")
+// uvmSwapFromUvmexp picks the swap and paging counters out of uvmexp.
+func uvmSwapFromUvmexp(u *unix.Uvmexp) uvmSwap {
+	return uvmSwap{
+		pageSize:  uint64(u.Pagesize),
+		swPages:   uint64(u.Swpages),
+		swInUse:   uint64(u.Swpginuse),
+		pgSwapIn:  uint64(u.Pgswapin),
+		pgSwapOut: uint64(u.Pgswapout),
+		faults:    uint64(u.Faults),
 	}
-
-	percent := float64(used) / float64(total) * 100
-	return &SwapMemoryStat{
-		Total:       total * 1024,
-		Used:        used * 1024,
-		Free:        free * 1024,
-		UsedPercent: percent,
-	}, nil
 }
