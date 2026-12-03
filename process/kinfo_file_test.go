@@ -63,3 +63,31 @@ func TestSplitNulStrings(t *testing.T) {
 	assert.Empty(t, splitNulStrings(nil))
 	assert.Empty(t, splitNulStrings([]byte{0}))
 }
+
+func fixedKinfoFiles(order binary.ByteOrder, size, fdOffset int, fds ...int32) []byte {
+	buf := make([]byte, size*len(fds))
+	for i, fd := range fds {
+		order.PutUint32(buf[i*size+fdOffset:], uint32(fd))
+	}
+	return buf
+}
+
+func TestCountFixedKinfoFileFDs(t *testing.T) {
+	// OpenBSD 8.0: sizeof(struct kinfo_file) is 632 and fd_fd is at 380.
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		t.Run(order.String(), func(t *testing.T) {
+			// text, cwd, root and trace entries carry negative descriptors.
+			buf := fixedKinfoFiles(order, 632, 380, -1, -2, -3, -4, 0, 1, 2, 9)
+			got, err := countFixedKinfoFileFDs(buf, order)
+			require.NoError(t, err)
+			assert.Equal(t, int32(4), got)
+		})
+	}
+}
+
+func TestCountFixedKinfoFileFDsMalformed(t *testing.T) {
+	order := binary.LittleEndian
+	buf := fixedKinfoFiles(order, 632, 380, 0, 1)
+	_, err := countFixedKinfoFileFDs(buf[:len(buf)-1], order)
+	require.Error(t, err, "partial record")
+}
