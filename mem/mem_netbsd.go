@@ -33,6 +33,16 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 	if err != nil {
 		return nil, err
 	}
+	bufmem, err := unix.SysctlUint64("vm.bufmem")
+	if err != nil {
+		return nil, err
+	}
+	return virtualMemoryFromUvmexp(uvmexp, bufmem), nil
+}
+
+// virtualMemoryFromUvmexp builds VirtualMemoryStat from uvmexp2 and the
+// buffer memory in bytes (vm.bufmem).
+func virtualMemoryFromUvmexp(uvmexp *unix.Uvmexp, bufmem uint64) *VirtualMemoryStat {
 	p := uint64(uvmexp.Pagesize)
 
 	ret := &VirtualMemoryStat{
@@ -40,23 +50,21 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 		Free:     uint64(uvmexp.Free) * p,
 		Active:   uint64(uvmexp.Active) * p,
 		Inactive: uint64(uvmexp.Inactive) * p,
-		Cached:   0, // not available
+		Cached:   uint64(uvmexp.Filepages+uvmexp.Execpages) * p,
 		Wired:    uint64(uvmexp.Wired) * p,
+		Buffers:  bufmem,
 	}
 
 	uvmSwapFromUvmexp(uvmexp).applyTo(ret)
 
-	ret.Available = ret.Inactive + ret.Cached + ret.Free
+	// File and executable pages are on the active and inactive queues, so
+	// Inactive is not added: that would count them twice. Inactive anonymous
+	// pages can only be freed by swapping, so they are not available.
+	ret.Available = ret.Free + ret.Cached
 	ret.Used = ret.Total - ret.Available
 	ret.UsedPercent = float64(ret.Used) / float64(ret.Total) * 100.0
 
-	// Get buffers from vm.bufmem sysctl
-	ret.Buffers, err = unix.SysctlUint64("vm.bufmem")
-	if err != nil {
-		return nil, err
-	}
-
-	return ret, nil
+	return ret
 }
 
 // SwapMemory returns swap usage and paging counters from uvmexp.
