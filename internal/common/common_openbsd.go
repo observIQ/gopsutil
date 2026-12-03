@@ -4,51 +4,51 @@
 package common
 
 import (
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// sysctlSyscall6 issues the raw sysctl syscall. Tests replace it.
-var sysctlSyscall6 = unix.Syscall6
+// sysctl calls sysctl(2). Tests replace it.
+//
+// It takes pointers rather than uintptrs, and it is called through a variable,
+// so the compiler cannot see what happens to them and allocates the buffer and
+// the length on the heap. On OpenBSD, unix.Syscall6 reaches the kernel through
+// Go code that can grow (and so move) the goroutine stack after the arguments
+// are converted to uintptr. A length kept on the stack would then be written
+// to the old stack and read back as 0.
+var sysctl = func(mib []int32, old *byte, oldlen *uint64) unix.Errno {
+	_, _, err := unix.Syscall6(
+		unix.SYS___SYSCTL,
+		uintptr(unsafe.Pointer(&mib[0])),
+		uintptr(len(mib)),
+		uintptr(unsafe.Pointer(old)),
+		uintptr(unsafe.Pointer(oldlen)),
+		0,
+		0)
+	runtime.KeepAlive(mib)
+	runtime.KeepAlive(old)
+	runtime.KeepAlive(oldlen)
+	return err
+}
 
 func CallSyscall(mib []int32) ([]byte, uint64, error) {
-	mibptr := unsafe.Pointer(&mib[0])
-	miblen := uint64(len(mib))
-
 	// get required buffer size
-	length := uint64(0)
-	_, _, err := sysctlSyscall6(
-		unix.SYS___SYSCTL,
-		uintptr(mibptr),
-		uintptr(miblen),
-		0,
-		uintptr(unsafe.Pointer(&length)),
-		0,
-		0)
-	if err != 0 {
-		var b []byte
-		return b, length, err
+	length := new(uint64)
+	if err := sysctl(mib, nil, length); err != 0 {
+		return nil, *length, err
 	}
-	if length == 0 {
+	if *length == 0 {
 		// The sysctl succeeded with nothing to return (a kernel thread has no
 		// arguments, for example). err is errno 0 here, so don't return it.
-		var b []byte
-		return b, length, nil
+		return nil, 0, nil
 	}
 	// get proc info itself
-	buf := make([]byte, length)
-	_, _, err = sysctlSyscall6(
-		unix.SYS___SYSCTL,
-		uintptr(mibptr),
-		uintptr(miblen),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(unsafe.Pointer(&length)),
-		0,
-		0)
-	if err != 0 {
-		return buf, length, err
+	buf := make([]byte, *length)
+	if err := sysctl(mib, &buf[0], length); err != 0 {
+		return buf, *length, err
 	}
 
-	return buf, length, nil
+	return buf, *length, nil
 }
