@@ -78,7 +78,7 @@ func TestCountFixedKinfoFileFDs(t *testing.T) {
 		t.Run(order.String(), func(t *testing.T) {
 			// text, cwd, root and trace entries carry negative descriptors.
 			buf := fixedKinfoFiles(order, 632, 380, -1, -2, -3, -4, 0, 1, 2, 9)
-			got, err := countFixedKinfoFileFDs(buf, order)
+			got, err := countFixedKinfoFileFDs(buf, order, sizeOfOpenBSDKinfoFile, openBSDKinfoFileFDOffset)
 			require.NoError(t, err)
 			assert.Equal(t, int32(4), got)
 		})
@@ -88,6 +88,6 @@ func TestCountFixedKinfoFileFDs(t *testing.T) {
 func TestCountFixedKinfoFileFDsMalformed(t *testing.T) {
 	order := binary.LittleEndian
 	buf := fixedKinfoFiles(order, 632, 380, 0, 1)
-	_, err := countFixedKinfoFileFDs(buf[:len(buf)-1], order)
+	_, err := countFixedKinfoFileFDs(buf[:len(buf)-1], order, sizeOfOpenBSDKinfoFile, openBSDKinfoFileFDOffset)
 	require.Error(t, err, "partial record")
 }
