@@ -42,6 +42,9 @@ func TestVirtualMemory(t *testing.T) {
 	case "freebsd":
 		total = v.Used + v.Free + v.Cached + v.Inactive + v.Laundry
 		totalStr = "used + free + cached + inactive + laundry"
+	case "netbsd":
+		total = v.Used + v.Free + v.Cached
+		totalStr = "used + free + cached"
 	case "linux":
 		total = v.Available + v.Used
 		totalStr = "used + available"
