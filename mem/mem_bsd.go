@@ -5,83 +5,35 @@ package mem
 
 import (
 	"context"
-	"fmt"
-	"strconv"
-	"strings"
+	"encoding/binary"
+	"unsafe"
 )
 
-const swapCommand = "swapctl"
-
-// swapctl column indexes
+// swapctl(2) commands (sys/swap.h).
 const (
-	nameCol     = 0
-	totalKiBCol = 1
-	usedKiBCol  = 2
+	swapNswap = 3 // SWAP_NSWAP
+	swapStats = 4 // SWAP_STATS
 )
 
 func SwapDevices() ([]*SwapDevice, error) {
 	return SwapDevicesWithContext(context.Background())
 }
 
-func SwapDevicesWithContext(ctx context.Context) ([]*SwapDevice, error) {
-	output, err := invoke.CommandWithContext(ctx, swapCommand, "-lk")
+// SwapDevicesWithContext reads each device with swapctl(2) SWAP_STATS, the
+// call swapctl(8) makes, without running it.
+func SwapDevicesWithContext(_ context.Context) ([]*SwapDevice, error) {
+	n, err := swapctl(swapNswap, nil, 0)
 	if err != nil {
-		return nil, fmt.Errorf("could not execute %q: %w", swapCommand, err)
+		return nil, err
 	}
-
-	return parseSwapctlOutput(string(output))
-}
-
-func parseSwapctlOutput(output string) ([]*SwapDevice, error) {
-	lines := strings.Split(output, "\n")
-	if len(lines) == 0 {
-		return nil, fmt.Errorf("could not parse output of %q: no lines in %q", swapCommand, output)
+	if n == 0 {
+		return nil, nil
 	}
-
-	// Check header headerFields are as expected.
-	header := lines[0]
-	header = strings.ToLower(header)
-	header = strings.ReplaceAll(header, ":", "")
-	headerFields := strings.Fields(header)
-	if len(headerFields) < usedKiBCol {
-		return nil, fmt.Errorf("couldn't parse %q: too few fields in header %q", swapCommand, header)
+	buf := make([]byte, n*openbsdSwapent.size)
+	got, err := swapctl(swapStats, unsafe.Pointer(&buf[0]), n)
+	if err != nil {
+		return nil, err
 	}
-	if headerFields[nameCol] != "device" {
-		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[nameCol], "device")
-	}
-	if headerFields[totalKiBCol] != "1kb-blocks" && headerFields[totalKiBCol] != "1k-blocks" {
-		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[totalKiBCol], "1kb-blocks")
-	}
-	if headerFields[usedKiBCol] != "used" {
-		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[usedKiBCol], "used")
-	}
-
-	var swapDevices []*SwapDevice
-	for _, line := range lines[1:] {
-		if line == "" {
-			continue // the terminal line is typically empty
-		}
-		fields := strings.Fields(line)
-		if len(fields) < usedKiBCol {
-			return nil, fmt.Errorf("couldn't parse %q: too few fields", swapCommand)
-		}
-
-		totalKiB, err := strconv.ParseUint(fields[totalKiBCol], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("couldn't parse 'Size' column in %q: %w", swapCommand, err)
-		}
-
-		usedKiB, err := strconv.ParseUint(fields[usedKiBCol], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("couldn't parse 'Used' column in %q: %w", swapCommand, err)
-		}
-
-		swapDevices = append(swapDevices, &SwapDevice{
-			Name:      fields[nameCol],
-			UsedBytes: usedKiB * 1024,
-			FreeBytes: (totalKiB - usedKiB) * 1024,
-		})
-	}
-
-	return swapDevices, nil
+	got = min(got, n)
+	return parseOpenBSDSwapents(buf[:got*openbsdSwapent.size], binary.NativeEndian)
 }
