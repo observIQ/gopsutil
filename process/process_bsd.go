@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build darwin || freebsd || openbsd
+//go:build darwin || freebsd || (openbsd && !ppc64)
 
 package process
 
