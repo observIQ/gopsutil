@@ -17,7 +17,7 @@ func procsCreated() (int, error) {
 }
 
 // vmtotal reads struct vmtotal (CTL_VM, VM_METER).
-func vmtotal() ([]byte, int, int, error) {
+func vmtotal() ([]byte, vmtotalLayout, error) {
 	b, err := unix.SysctlRaw("vm.vmmeter")
-	return b, vmtotalRq, sizeOfVmtotal, err
+	return b, uvmVmtotal, err
 }

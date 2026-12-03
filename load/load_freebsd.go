@@ -22,7 +22,7 @@ func procsCreated() (int, error) {
 }
 
 // vmtotal reads struct vmtotal.
-func vmtotal() ([]byte, int, int, error) {
+func vmtotal() ([]byte, vmtotalLayout, error) {
 	b, err := unix.SysctlRaw("vm.vmtotal")
-	return b, freebsdVmtotalRq, sizeOfFreeBSDVmtotal, err
+	return b, freebsdVmtotal, err
 }
