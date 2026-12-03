@@ -112,7 +112,7 @@ func freebsdConnectionsOf(_ context.Context, kind string, pid int32, maxConn int
 	}
 
 	ret := []ConnectionStat{}
-	parsed := map[string][]freebsdPcb{}
+	parsed := map[string][]bsdPcb{}
 	for _, l := range lists {
 		pcbs, ok := parsed[l.sysctl]
 		if !ok {
@@ -126,7 +126,7 @@ func freebsdConnectionsOf(_ context.Context, kind string, pid int32, maxConn int
 			parsed[l.sysctl] = pcbs
 		}
 		if l.family != 0 {
-			var picked []freebsdPcb
+			var picked []bsdPcb
 			for i := range pcbs {
 				if pcbs[i].family == l.family {
 					picked = append(picked, pcbs[i])
@@ -138,7 +138,7 @@ func freebsdConnectionsOf(_ context.Context, kind string, pid int32, maxConn int
 		if maxConn > 0 {
 			left = maxConn - len(ret)
 		}
-		ret = append(ret, freebsdConnections(pcbs, files, pid, left, skipUids)...)
+		ret = append(ret, bsdConnections(pcbs, files, pid, left, skipUids)...)
 		if maxConn > 0 && len(ret) >= maxConn {
 			break
 		}
