@@ -26,10 +26,10 @@ func freebsdFixtureConns(t *testing.T, version, list string, proto pcbProto, pid
 	require.NoError(t, err)
 	files, err := parseFreeBSDSocketFiles(freebsdFixture(t, version, "kern.file"), binary.LittleEndian)
 	require.NoError(t, err)
-	return freebsdConnections(pcbs, files, pid, maxConn, skipUids)
+	return bsdConnections(pcbs, files, pid, maxConn, skipUids)
 }
 
-func statusCounts(pcbs []freebsdPcb) map[string]int {
+func statusCounts(pcbs []bsdPcb) map[string]int {
 	m := map[string]int{}
 	for _, p := range pcbs {
 		m[p.status]++
@@ -114,9 +114,9 @@ func TestFreeBSDUnixConnections(t *testing.T) {
 func TestFreeBSDTCPStatus(t *testing.T) {
 	want := []string{"CLOSE", "LISTEN", "SYN_SENT", "SYN_RECV", "ESTABLISHED", "CLOSE_WAIT", "FIN_WAIT1", "CLOSING", "LAST_ACK", "FIN_WAIT2", "TIME_WAIT"}
 	for state, name := range want {
-		assert.Equal(t, name, freebsdTCPStatus(int32(state)))
+		assert.Equal(t, name, bsdTCPStatus(int32(state)))
 	}
-	assert.Empty(t, freebsdTCPStatus(11))
+	assert.Empty(t, bsdTCPStatus(11))
 }
 
 func TestParseFreeBSDPcblistMalformed(t *testing.T) {

@@ -31,8 +31,8 @@ const (
 	pcbUnix
 )
 
-// freebsdPcb is one socket from a FreeBSD pcblist sysctl.
-type freebsdPcb struct {
+// bsdPcb is one socket from a FreeBSD or NetBSD pcblist sysctl.
+type bsdPcb struct {
 	so       uint64 // kernel address of the socket, 0 if it has none
 	family   uint32
 	sockType uint32
@@ -40,12 +40,15 @@ type freebsdPcb struct {
 	raddr    Addr
 	status   string
 	uid      uint32
+	noUID    bool // the pcblist has no owner (NetBSD); use the descriptor's
 }
 
-// freebsdFileRef is one descriptor that refers to a socket.
-type freebsdFileRef struct {
-	pid int32
-	fd  uint32
+// bsdFileRef is one descriptor that refers to a socket.
+type bsdFileRef struct {
+	pid    int32
+	fd     uint32
+	uid    uint32 // the descriptor's credentials, when hasUID is set
+	hasUID bool
 }
 
 const (
@@ -91,7 +94,7 @@ const (
 // net.local.*.pcblist buffer: a struct xinpgen (xunpgen for local sockets),
 // one record per socket, and a closing copy of the header. Each record starts
 // with its own length.
-func parseFreeBSDPcblist(buf []byte, order binary.ByteOrder, proto pcbProto) ([]freebsdPcb, error) {
+func parseFreeBSDPcblist(buf []byte, order binary.ByteOrder, proto pcbProto) ([]bsdPcb, error) {
 	recSize, genSize := sizeOfXtcpcb, sizeOfXinpgen
 	switch proto {
 	case pcbUDP:
@@ -102,7 +105,7 @@ func parseFreeBSDPcblist(buf []byte, order binary.ByteOrder, proto pcbProto) ([]
 	if len(buf) < genSize || order.Uint64(buf) != uint64(genSize) {
 		return nil, fmt.Errorf("pcblist: no %d-byte header in %d bytes", genSize, len(buf))
 	}
-	var ret []freebsdPcb
+	var ret []bsdPcb
 	for off := genSize; ; {
 		if len(buf)-off < 8 {
 			return nil, fmt.Errorf("pcblist: truncated at offset %d", off)
@@ -119,10 +122,10 @@ func parseFreeBSDPcblist(buf []byte, order binary.ByteOrder, proto pcbProto) ([]
 	}
 }
 
-func decodeFreeBSDPcb(rec []byte, order binary.ByteOrder, proto pcbProto) freebsdPcb {
+func decodeFreeBSDPcb(rec []byte, order binary.ByteOrder, proto pcbProto) bsdPcb {
 	if proto == pcbUnix {
 		xso := rec[xuSocket:]
-		return freebsdPcb{
+		return bsdPcb{
 			so:       order.Uint64(xso[xsoSo:]),
 			family:   freebsdAFUnix,
 			sockType: uint32(order.Uint16(xso[xsoType:])),
@@ -138,11 +141,11 @@ func decodeFreeBSDPcb(rec []byte, order binary.ByteOrder, proto pcbProto) freebs
 	sockType := uint32(freebsdSockDgram)
 	if proto == pcbTCP {
 		inp = rec[xtInp : xtInp+sizeOfXinpcb]
-		status = freebsdTCPStatus(int32(order.Uint32(rec[xtState:])))
+		status = bsdTCPStatus(int32(order.Uint32(rec[xtState:])))
 		sockType = freebsdSockStream
 	}
 	xso := inp[xiSocket:]
-	p := freebsdPcb{
+	p := bsdPcb{
 		so:       order.Uint64(xso[xsoSo:]),
 		sockType: sockType,
 		status:   status,
@@ -191,11 +194,11 @@ func sockaddrUnPath(b []byte) string {
 // parseFreeBSDSocketFiles decodes a kern.file buffer of struct xfile records
 // and returns the descriptors that refer to each socket, keyed by the
 // socket's kernel address.
-func parseFreeBSDSocketFiles(buf []byte, order binary.ByteOrder) (map[uint64][]freebsdFileRef, error) {
+func parseFreeBSDSocketFiles(buf []byte, order binary.ByteOrder) (map[uint64][]bsdFileRef, error) {
 	if len(buf)%sizeOfXfile != 0 {
 		return nil, fmt.Errorf("kern.file: %d bytes is not a whole number of %d-byte records", len(buf), sizeOfXfile)
 	}
-	ret := map[uint64][]freebsdFileRef{}
+	ret := map[uint64][]bsdFileRef{}
 	for off := 0; off < len(buf); off += sizeOfXfile {
 		rec := buf[off : off+sizeOfXfile]
 		if order.Uint64(rec) != sizeOfXfile {
@@ -209,19 +212,19 @@ func parseFreeBSDSocketFiles(buf []byte, order binary.ByteOrder) (map[uint64][]f
 			continue
 		}
 		so := order.Uint64(rec[xfData:])
-		ret[so] = append(ret[so], freebsdFileRef{pid: int32(order.Uint32(rec[xfPid:])), fd: uint32(fd)})
+		ret[so] = append(ret[so], bsdFileRef{pid: int32(order.Uint32(rec[xfPid:])), fd: uint32(fd)})
 	}
 	return ret, nil
 }
 
-// freebsdConnections joins sockets with the descriptors that refer to them.
+// bsdConnections joins sockets with the descriptors that refer to them.
 // A socket held by several processes gives one connection per descriptor, and
 // a socket no process holds (TIME_WAIT, for example) gives one with pid 0.
 // With pid set, only that process's descriptors are returned. maxConn 0 means
 // no limit.
-func freebsdConnections(pcbs []freebsdPcb, files map[uint64][]freebsdFileRef, pid int32, maxConn int, skipUids bool) []ConnectionStat {
+func bsdConnections(pcbs []bsdPcb, files map[uint64][]bsdFileRef, pid int32, maxConn int, skipUids bool) []ConnectionStat {
 	var ret []ConnectionStat
-	add := func(p *freebsdPcb, ref freebsdFileRef) bool {
+	add := func(p *bsdPcb, ref bsdFileRef) bool {
 		c := ConnectionStat{
 			Fd:     ref.fd,
 			Family: p.family,
@@ -231,8 +234,12 @@ func freebsdConnections(pcbs []freebsdPcb, files map[uint64][]freebsdFileRef, pi
 			Status: p.status,
 			Pid:    ref.pid,
 		}
-		if !skipUids {
+		switch {
+		case skipUids:
+		case !p.noUID:
 			c.Uids = []int32{int32(p.uid)}
+		case ref.hasUID:
+			c.Uids = []int32{int32(ref.uid)}
 		}
 		ret = append(ret, c)
 		return maxConn > 0 && len(ret) >= maxConn
@@ -241,7 +248,7 @@ func freebsdConnections(pcbs []freebsdPcb, files map[uint64][]freebsdFileRef, pi
 		p := &pcbs[i]
 		refs := files[p.so]
 		if p.so == 0 || len(refs) == 0 {
-			if pid == 0 && add(p, freebsdFileRef{}) {
+			if pid == 0 && add(p, bsdFileRef{}) {
 				return ret
 			}
 			continue
@@ -258,9 +265,9 @@ func freebsdConnections(pcbs []freebsdPcb, files map[uint64][]freebsdFileRef, pi
 	return ret
 }
 
-// freebsdTCPStatus names a TCP state (netinet/tcp_fsm.h) the way gopsutil
-// does on Linux.
-func freebsdTCPStatus(state int32) string {
+// bsdTCPStatus names a TCP state (netinet/tcp_fsm.h, the same on every BSD)
+// the way gopsutil does on Linux.
+func bsdTCPStatus(state int32) string {
 	names := [...]string{"CLOSE", "LISTEN", "SYN_SENT", "SYN_RECV", "ESTABLISHED", "CLOSE_WAIT", "FIN_WAIT1", "CLOSING", "LAST_ACK", "FIN_WAIT2", "TIME_WAIT"}
 	if state < 0 || int(state) >= len(names) {
 		return ""
