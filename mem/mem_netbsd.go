@@ -5,6 +5,9 @@ package mem
 
 import (
 	"context"
+	"encoding/binary"
+	"runtime"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -79,4 +82,44 @@ func uvmSwapFromUvmexp(u *unix.Uvmexp) uvmSwap {
 		pgSwapOut: uint64(u.Pgswapout),
 		faults:    uint64(u.Faults),
 	}
+}
+
+// sizeOfSwapent returns sizeof(struct swapent): 24 bytes of fields and a
+// 1025-byte path, padded to the alignment of the 64-bit se_dev. The C ABI
+// aligns it to 8 bytes everywhere but i386. Go's own struct layout cannot be
+// used, since Go aligns 64-bit fields to 4 bytes on 32-bit ARM.
+func sizeOfSwapent() int {
+	if runtime.GOARCH == "386" {
+		return 1052
+	}
+	return 1056
+}
+
+const (
+	swapNswap = 3  // SWAP_NSWAP
+	swapStats = 10 // SWAP_STATS
+)
+
+func SwapDevices() ([]*SwapDevice, error) {
+	return SwapDevicesWithContext(context.Background())
+}
+
+// SwapDevicesWithContext reads each device with swapctl(2) SWAP_STATS, the
+// call swapctl(8) makes, without running it.
+func SwapDevicesWithContext(_ context.Context) ([]*SwapDevice, error) {
+	n, _, errno := unix.Syscall(unix.SYS_SWAPCTL, swapNswap, 0, 0)
+	if errno != 0 {
+		return nil, errno
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	size := sizeOfSwapent()
+	buf := make([]byte, int(n)*size)
+	got, _, errno := unix.Syscall(unix.SYS_SWAPCTL, swapStats, uintptr(unsafe.Pointer(&buf[0])), n)
+	if errno != 0 {
+		return nil, errno
+	}
+	got = min(got, n)
+	return parseNetBSDSwapents(buf[:int(got)*size], binary.NativeEndian, size)
 }
