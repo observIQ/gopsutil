@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build freebsd || (openbsd && !ppc64)
+//go:build freebsd || dragonfly || (openbsd && !ppc64)
 
 package process
 
@@ -21,9 +21,9 @@ func selfRusage(t *testing.T) unix.Rusage {
 }
 
 // processWideRusage reports whether kinfo_proc carries rusage for the whole
-// process. FreeBSD does. OpenBSD carries the main thread's counters, as ps
+// process. FreeBSD and DragonFly do. OpenBSD carries the main thread's counters, as ps
 // shows them, so they can be lower than getrusage's process total.
-var processWideRusage = runtime.GOOS == "freebsd"
+var processWideRusage = runtime.GOOS == "freebsd" || runtime.GOOS == "dragonfly"
 
 // The counters must not exceed getrusage taken after the call. Where they are
 // process-wide, they must also be at least getrusage taken before it.
