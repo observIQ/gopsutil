@@ -4,6 +4,8 @@ package mem
 
 import (
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -46,5 +48,35 @@ func TestParseNetBSDSwapentsMalformed(t *testing.T) {
 
 	bad := netbsdSwapentRecord(order, 1056, "/dev/sd0b", 10, 20)
 	_, err = parseNetBSDSwapents(bad, order, 1056)
+	require.Error(t, err, "more in use than the device holds")
+}
+
+// The fixture is swapctl(2) SWAP_STATS from OpenBSD 8.0 (amd64) with one 1 GiB
+// swap partition. swapctl -l showed 2097152 512-blocks, 0 used. OpenBSD's
+// struct swapent is 1044 bytes on every arch: se_dev (int32) at 0, se_flags 4,
+// se_nblks 8, se_inuse 12, se_priority 16, se_path 20.
+func TestParseOpenBSDSwapents(t *testing.T) {
+	buf, err := os.ReadFile(filepath.Join("testdata", "openbsd", "8.0-amd64", "swapent"))
+	require.NoError(t, err)
+	got, err := parseOpenBSDSwapents(buf, binary.LittleEndian)
+	require.NoError(t, err)
+	assert.Equal(t, []*SwapDevice{{Name: "/dev/sd0b", UsedBytes: 0, FreeBytes: 2097152 * 512}}, got)
+
+	used := append([]byte(nil), buf...)
+	binary.LittleEndian.PutUint32(used[12:], 4096)
+	got, err = parseOpenBSDSwapents(used, binary.LittleEndian)
+	require.NoError(t, err)
+	assert.Equal(t, []*SwapDevice{{Name: "/dev/sd0b", UsedBytes: 4096 * 512, FreeBytes: (2097152 - 4096) * 512}}, got)
+}
+
+func TestParseOpenBSDSwapentsMalformed(t *testing.T) {
+	buf, err := os.ReadFile(filepath.Join("testdata", "openbsd", "8.0-amd64", "swapent"))
+	require.NoError(t, err)
+	_, err = parseOpenBSDSwapents(buf[:1000], binary.LittleEndian)
+	require.Error(t, err, "partial record")
+
+	bad := append([]byte(nil), buf...)
+	binary.LittleEndian.PutUint32(bad[12:], 3000000)
+	_, err = parseOpenBSDSwapents(bad, binary.LittleEndian)
 	require.Error(t, err, "more in use than the device holds")
 }
