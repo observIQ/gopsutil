@@ -209,7 +209,7 @@ func (b bintime) Compute() float64 {
 func parsedevstat(buf []byte) (devstat, error) {
 	var ds devstat
 	br := bytes.NewReader(buf)
-	if err := binary.Read(br, binary.LittleEndian, &ds); err != nil {
+	if err := binary.Read(br, binary.NativeEndian, &ds); err != nil {
 		return ds, err
 	}
 
