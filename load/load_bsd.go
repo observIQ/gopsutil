@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build freebsd || openbsd
+//go:build freebsd || openbsd || netbsd
 
 package load
 
@@ -37,12 +37,6 @@ func AvgWithContext(_ context.Context) (*AvgStat, error) {
 	return ret, nil
 }
 
-type forkstat struct {
-	forks    int
-	vforks   int
-	__tforks int //nolint:revive //FIXME
-}
-
 // Misc returns miscellaneous host-wide statistics.
 // darwin use ps command to get process running/blocked count.
 // Almost same as Darwin implementation, but state is different.
@@ -66,11 +60,11 @@ func MiscWithContext(ctx context.Context) (*MiscStat, error) {
 		}
 	}
 
-	f, err := getForkStat()
+	created, err := procsCreated()
 	if err != nil {
 		return nil, err
 	}
-	ret.ProcsCreated = f.forks
+	ret.ProcsCreated = created
 
 	return &ret, nil
 }
