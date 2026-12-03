@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build freebsd || openbsd || netbsd
+//go:build freebsd || openbsd || netbsd || dragonfly
 
 package load
 
 import (
 	"context"
 	"encoding/binary"
-	"unsafe"
+	"errors"
 
 	"golang.org/x/sys/unix"
 )
@@ -16,25 +16,22 @@ func Avg() (*AvgStat, error) {
 }
 
 func AvgWithContext(_ context.Context) (*AvgStat, error) {
-	// This SysctlRaw method borrowed from
-	// https://github.com/prometheus/node_exporter/blob/master/collector/loadavg_freebsd.go
-	type loadavg struct {
-		load  [3]uint32
-		scale int
-	}
 	b, err := unix.SysctlRaw("vm.loadavg")
 	if err != nil {
 		return nil, err
 	}
-	load := *(*loadavg)(unsafe.Pointer((&b[0])))
-	scale := float64(load.scale)
-	ret := &AvgStat{
-		Load1:  float64(load.load[0]) / scale,
-		Load5:  float64(load.load[1]) / scale,
-		Load15: float64(load.load[2]) / scale,
+	load, scale, err := parseLoadavg(b)
+	if err != nil {
+		return nil, err
 	}
-
-	return ret, nil
+	if scale == 0 {
+		return nil, errors.New("vm.loadavg: fscale is 0")
+	}
+	return &AvgStat{
+		Load1:  float64(load[0]) / float64(scale),
+		Load5:  float64(load[1]) / float64(scale),
+		Load15: float64(load[2]) / float64(scale),
+	}, nil
 }
 
 // Misc returns miscellaneous host-wide statistics.
@@ -47,11 +44,11 @@ func Misc() (*MiscStat, error) {
 // Like procs_running and procs_blocked on Linux, they count threads, and the
 // run queue includes the calling thread.
 func MiscWithContext(_ context.Context) (*MiscStat, error) {
-	buf, rqOffset, size, err := vmtotal()
+	buf, layout, err := vmtotal()
 	if err != nil {
 		return nil, err
 	}
-	running, blocked, err := parseVmtotal(buf, binary.NativeEndian, rqOffset, size)
+	running, blocked, err := parseVmtotal(buf, binary.NativeEndian, layout)
 	if err != nil {
 		return nil, err
 	}
