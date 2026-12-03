@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"strings"
 	"unsafe"
 
 	"github.com/tklauser/go-sysconf"
@@ -23,6 +24,13 @@ const (
 )
 
 var ClocksPerSec = float64(100)
+
+// sysctl readers. Tests replace them.
+var (
+	sysctlString = unix.Sysctl
+	sysctlUint32 = unix.SysctlUint32
+	sysctlUint64 = unix.SysctlUint64
+)
 
 func init() {
 	clkTck, err := sysconf.Sysconf(sysconf.SC_CLK_TCK)
@@ -95,31 +103,45 @@ func Info() ([]InfoStat, error) {
 }
 
 func InfoWithContext(_ context.Context) ([]InfoStat, error) {
-	var ret []InfoStat
-	var err error
-
-	c := InfoStat{}
-
-	mhz, err := unix.Sysctl("machdep.dmi.processor-frequency")
+	ncpu, err := sysctlUint32("hw.ncpuonline")
 	if err != nil {
 		return nil, err
 	}
-	_, err = fmt.Sscanf(mhz, "%f", &c.Mhz)
-	if err != nil {
-		return nil, err
-	}
+	return []InfoStat{{
+		Cores:     int32(ncpu),
+		ModelName: cpuModelName(),
+		Mhz:       cpuMhz(),
+	}}, nil
+}
 
-	ncpu, err := unix.SysctlUint32("hw.ncpuonline")
-	if err != nil {
-		return nil, err
+// cpuModelName returns the first CPU name the kernel reports: the x86 brand
+// string, then the DMI processor version, then hw.model. Many machines have
+// no DMI processor version, so none of them is required.
+func cpuModelName() string {
+	for _, name := range []string{"machdep.cpu_brand", "machdep.dmi.processor-version", "hw.model"} {
+		if v, err := sysctlString(name); err == nil {
+			if v = strings.TrimSpace(v); v != "" {
+				return v
+			}
+		}
 	}
-	c.Cores = int32(ncpu)
+	return ""
+}
 
-	if c.ModelName, err = unix.Sysctl("machdep.dmi.processor-version"); err != nil {
-		return nil, err
+// cpuMhz returns the measured TSC frequency on x86, or else the DMI processor
+// frequency. DMI often holds a nominal value on virtual machines, so it comes
+// second. It returns 0 when neither exists.
+func cpuMhz() float64 {
+	if hz, err := sysctlUint64("machdep.tsc_freq"); err == nil && hz > 0 {
+		return float64(hz) / 1e6
 	}
-
-	return append(ret, c), nil
+	if v, err := sysctlString("machdep.dmi.processor-frequency"); err == nil {
+		var mhz float64
+		if _, err := fmt.Sscanf(v, "%f", &mhz); err == nil {
+			return mhz
+		}
+	}
+	return 0
 }
 
 func CountsWithContext(_ context.Context, _ bool) (int, error) {
