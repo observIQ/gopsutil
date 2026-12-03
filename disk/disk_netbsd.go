@@ -5,6 +5,8 @@ package disk
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -98,9 +100,28 @@ func PartitionsWithContext(_ context.Context, _ bool) ([]PartitionStat, error) {
 	return ret, nil
 }
 
-func IOCountersWithContext(_ context.Context, _ ...string) (map[string]IOCountersStat, error) {
-	ret := make(map[string]IOCountersStat)
-	return ret, common.ErrNotImplementedError
+// IOCountersWithContext reads hw.iostats (HW_IOSTATS), asking the kernel for
+// records of sizeOfIoSysctl bytes.
+func IOCountersWithContext(_ context.Context, names ...string) (map[string]IOCountersStat, error) {
+	buf, length, err := common.CallSyscall([]int32{6, 9, sizeOfIoSysctl}) // CTL_HW, HW_IOSTATS
+	if err != nil {
+		return nil, err
+	}
+	if length > uint64(len(buf)) {
+		return nil, fmt.Errorf("hw.iostats: length %d past a %d-byte buffer", length, len(buf))
+	}
+	stats, err := parseIoSysctl(buf[:length], binary.NativeEndian)
+	if err != nil {
+		return nil, err
+	}
+	ret := make(map[string]IOCountersStat, len(stats))
+	for i := range stats {
+		if len(names) > 0 && !common.StringsHas(names, stats[i].Name) {
+			continue
+		}
+		ret[stats[i].Name] = stats[i]
+	}
+	return ret, nil
 }
 
 func UsageWithContext(_ context.Context, path string) (*UsageStat, error) {
