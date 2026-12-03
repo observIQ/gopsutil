@@ -81,7 +81,7 @@ func (p *Process) CwdWithContext(_ context.Context) (string, error) {
 
 	var k kinfoFile
 	br := bytes.NewReader(buf)
-	if err := binary.Read(br, binary.LittleEndian, &k); err != nil {
+	if err := binary.Read(br, binary.NativeEndian, &k); err != nil {
 		return "", err
 	}
 	cwd := common.IntToString(k.Path[:])
@@ -277,11 +277,10 @@ func (p *Process) MemoryInfoWithContext(_ context.Context) (*MemoryInfoStat, err
 	if err != nil {
 		return nil, err
 	}
-	v, err := unix.Sysctl("vm.stats.vm.v_page_size")
+	pageSize, err := unix.SysctlUint32("vm.stats.vm.v_page_size")
 	if err != nil {
 		return nil, err
 	}
-	pageSize := binary.LittleEndian.Uint16([]byte(v))
 
 	return &MemoryInfoStat{
 		RSS: uint64(k.Rssize) * uint64(pageSize),
