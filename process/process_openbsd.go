@@ -134,19 +134,18 @@ func (p *Process) procArgs(what int32, whatName string) ([]string, error) {
 	return strParts, nil
 }
 
-// readPtr reads a pointer data from a given reader. WARNING: only little
-// endian architectures are supported.
+// readPtr reads a pointer, in the host's byte order, from a given reader.
 func readPtr(r io.Reader) (uintptr, error) {
 	switch sizeofPtr {
 	case 4:
 		var p uint32
-		if err := binary.Read(r, binary.LittleEndian, &p); err != nil {
+		if err := binary.Read(r, binary.NativeEndian, &p); err != nil {
 			return 0, err
 		}
 		return uintptr(p), nil
 	case 8:
 		var p uint64
-		if err := binary.Read(r, binary.LittleEndian, &p); err != nil {
+		if err := binary.Read(r, binary.NativeEndian, &p); err != nil {
 			return 0, err
 		}
 		return uintptr(p), nil

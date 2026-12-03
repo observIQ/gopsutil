@@ -47,7 +47,7 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 	}
 	var bcs Bcachestats
 	br := bytes.NewReader(buf)
-	if err := binary.Read(br, binary.LittleEndian, &bcs); err != nil {
+	if err := binary.Read(br, binary.NativeEndian, &bcs); err != nil {
 		return nil, err
 	}
 	// On OpenBSD, the buffer cache is the closest equivalent to both

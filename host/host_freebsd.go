@@ -124,7 +124,7 @@ func getUsersFromUtmp(utmpfile string) ([]UserStat, error) {
 		b := buf[i*entrySize : i*entrySize+entrySize]
 		var u Utmp
 		br := bytes.NewReader(b)
-		err := binary.Read(br, binary.LittleEndian, &u)
+		err := binary.Read(br, binary.NativeEndian, &u)
 		if err != nil || u.Time == 0 {
 			continue
 		}
