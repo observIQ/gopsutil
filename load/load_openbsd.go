@@ -16,3 +16,9 @@ func procsCreated() (int, error) {
 	}
 	return parseForkstat(b, binary.NativeEndian)
 }
+
+// vmtotal reads struct vmtotal (CTL_VM, VM_METER).
+func vmtotal() ([]byte, int, int, error) {
+	b, err := unix.SysctlRaw("vm.vmmeter")
+	return b, vmtotalRq, sizeOfVmtotal, err
+}
