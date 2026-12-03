@@ -383,7 +383,7 @@ func (p *Process) NumFDsWithContext(_ context.Context) (int32, error) {
 	if length > uint64(len(buf)) {
 		return 0, fmt.Errorf("kern.file: length %d past a %d-byte buffer", length, len(buf))
 	}
-	return countFixedKinfoFileFDs(buf[:length], binary.NativeEndian)
+	return countFixedKinfoFileFDs(buf[:length], binary.NativeEndian, sizeOfOpenBSDKinfoFile, openBSDKinfoFileFDOffset)
 }
 
 func (p *Process) EnvironWithContext(_ context.Context) ([]string, error) {
