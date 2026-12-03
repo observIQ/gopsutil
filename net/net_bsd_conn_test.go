@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build freebsd
+//go:build freebsd || openbsd || netbsd
 
 package net
 
@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,7 +23,11 @@ func findConn(conns []ConnectionStat, match func(ConnectionStat) bool) bool {
 	return false
 }
 
-func TestFreeBSDConnectionsOfSelf(t *testing.T) {
+// Connections reads the kernel's socket tables, so it must work without the
+// netstat command and report this process's own sockets with its pid.
+func TestConnectionsOfSelf(t *testing.T) {
+	t.Setenv("PATH", "")
+
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -67,7 +72,7 @@ func TestFreeBSDConnectionsOfSelf(t *testing.T) {
 	udp6, err := ConnectionsPid("udp6", pid)
 	require.NoError(t, err)
 	assert.True(t, findConn(udp6, func(c ConnectionStat) bool {
-		return c.Laddr == Addr{"::1", uport} && c.Family == freebsdAFInet6
+		return c.Laddr == Addr{"::1", uport} && c.Family == syscall.AF_INET6
 	}), "udp6: %v", udp6)
 
 	unix, err := ConnectionsPid("unix", pid)
