@@ -49,6 +49,6 @@ func (*Process) ThreadsWithContext(_ context.Context) (map[int32]*cpu.TimesStat,
 func parseKinfoProc(buf []byte) (KinfoProc, error) {
 	var k KinfoProc
 	br := bytes.NewReader(buf)
-	err := binary.Read(br, binary.LittleEndian, &k)
+	err := binary.Read(br, binary.NativeEndian, &k)
 	return k, err
 }

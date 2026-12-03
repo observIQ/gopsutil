@@ -107,7 +107,7 @@ func IOCountersWithContext(_ context.Context, names ...string) (map[string]IOCou
 func parseDiskstats(buf []byte) (Diskstats, error) {
 	var ds Diskstats
 	br := bytes.NewReader(buf)
-	if err := binary.Read(br, binary.LittleEndian, &ds); err != nil {
+	if err := binary.Read(br, binary.NativeEndian, &ds); err != nil {
 		return ds, err
 	}
 
