@@ -4,14 +4,10 @@
 package disk
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
-	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 
 	"golang.org/x/sys/unix"
@@ -156,17 +152,18 @@ func countersFromDevstat(d devstat, name string) IOCountersStat {
 	}
 }
 
-// serialNumberLookup runs geom, so IOCounters caches its answer per device
-// instead of running geom for every device on every call.
+// serialNumberLookup parses the whole GEOM tree, so IOCounters caches its
+// answer per device instead of parsing it for every device on every call.
 var (
 	serialNumberLookup = SerialNumberWithContext
 	serialCacheMu      sync.Mutex
 	serialCache        = map[string]string{}
 )
 
-// cachedSerialNumber returns the device's serial number, running geom only the
+// cachedSerialNumber returns the device's serial number, looking it up only the
 // first time a device is seen. A failed lookup is cached as "", since devices
-// geom does not list (pass, cd) would otherwise run it on every call.
+// that are not DISK geoms (pass, cd) would otherwise be looked up on every
+// call.
 func cachedSerialNumber(ctx context.Context, name string) string {
 	serialCacheMu.Lock()
 	serial, ok := serialCache[name]
@@ -220,31 +217,14 @@ func getFsType(stat unix.Statfs_t) string {
 	return common.ByteToString(stat.Fstypename[:])
 }
 
-func SerialNumberWithContext(ctx context.Context, name string) (string, error) {
-	// Reject names that would be interpreted as command-line options by geom.
-	if strings.HasPrefix(name, "-") {
-		return "", errors.New("invalid device name")
-	}
-	geomOut, err := invoke.CommandWithContext(ctx, "geom", "disk", "list", name)
-	if err != nil {
-		return "", fmt.Errorf("exec geom: %w", err)
-	}
-	s := bufio.NewScanner(bytes.NewReader(geomOut))
-	serial := ""
-	for s.Scan() {
-		flds := strings.Fields(s.Text())
-		if len(flds) == 2 && flds[0] == "ident:" {
-			if flds[1] != "(null)" {
-				serial = flds[1]
-			}
-			break
-		}
-	}
-	err = s.Err()
+// SerialNumberWithContext returns the disk's ident from kern.geom.confxml,
+// the value geom disk list prints, without running geom.
+func SerialNumberWithContext(_ context.Context, name string) (string, error) {
+	confxml, err := unix.SysctlRaw("kern.geom.confxml")
 	if err != nil {
 		return "", err
 	}
-	return serial, nil
+	return geomDiskIdent(confxml, name)
 }
 
 func LabelWithContext(_ context.Context, _ string) (string, error) {
