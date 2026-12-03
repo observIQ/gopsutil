@@ -79,3 +79,10 @@ func sysctlMIB(mib []int32) ([]byte, error) {
 	}
 	return nil, unix.ENOMEM
 }
+
+// parsePcblist and parseSocketFiles decode the DragonFly socket lists for
+// net_xpcb_conn.go.
+var (
+	parsePcblist     = parseDragonFlyPcblist
+	parseSocketFiles = parseDragonFlySocketFiles
+)
