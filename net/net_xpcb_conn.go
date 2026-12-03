@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build freebsd
+//go:build freebsd || dragonfly
 
 package net
 
@@ -12,37 +12,37 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type freebsdPcblist struct {
+type xpcbList struct {
 	sysctl string
 	proto  pcbProto
 	family uint32 // 0 for every family in the list
 }
 
 var (
-	freebsdTCP4 = freebsdPcblist{"net.inet.tcp.pcblist", pcbTCP, freebsdAFInet}
-	freebsdTCP6 = freebsdPcblist{"net.inet.tcp.pcblist", pcbTCP, freebsdAFInet6}
-	freebsdUDP4 = freebsdPcblist{"net.inet.udp.pcblist", pcbUDP, freebsdAFInet}
-	freebsdUDP6 = freebsdPcblist{"net.inet.udp.pcblist", pcbUDP, freebsdAFInet6}
+	xpcbTCP4 = xpcbList{"net.inet.tcp.pcblist", pcbTCP, freebsdAFInet}
+	xpcbTCP6 = xpcbList{"net.inet.tcp.pcblist", pcbTCP, freebsdAFInet6}
+	xpcbUDP4 = xpcbList{"net.inet.udp.pcblist", pcbUDP, freebsdAFInet}
+	xpcbUDP6 = xpcbList{"net.inet.udp.pcblist", pcbUDP, freebsdAFInet6}
 
-	freebsdUnix = []freebsdPcblist{
+	xpcbUnix = []xpcbList{
 		{"net.local.stream.pcblist", pcbUnix, 0},
 		{"net.local.dgram.pcblist", pcbUnix, 0},
 		{"net.local.seqpacket.pcblist", pcbUnix, 0},
 	}
 )
 
-var freebsdConnectionKinds = map[string][]freebsdPcblist{
-	"all":   append([]freebsdPcblist{freebsdTCP4, freebsdTCP6, freebsdUDP4, freebsdUDP6}, freebsdUnix...),
-	"tcp":   {freebsdTCP4, freebsdTCP6},
-	"tcp4":  {freebsdTCP4},
-	"tcp6":  {freebsdTCP6},
-	"udp":   {freebsdUDP4, freebsdUDP6},
-	"udp4":  {freebsdUDP4},
-	"udp6":  {freebsdUDP6},
-	"unix":  freebsdUnix,
-	"inet":  {freebsdTCP4, freebsdTCP6, freebsdUDP4, freebsdUDP6},
-	"inet4": {freebsdTCP4, freebsdUDP4},
-	"inet6": {freebsdTCP6, freebsdUDP6},
+var xpcbConnectionKinds = map[string][]xpcbList{
+	"all":   append([]xpcbList{xpcbTCP4, xpcbTCP6, xpcbUDP4, xpcbUDP6}, xpcbUnix...),
+	"tcp":   {xpcbTCP4, xpcbTCP6},
+	"tcp4":  {xpcbTCP4},
+	"tcp6":  {xpcbTCP6},
+	"udp":   {xpcbUDP4, xpcbUDP6},
+	"udp4":  {xpcbUDP4},
+	"udp6":  {xpcbUDP6},
+	"unix":  xpcbUnix,
+	"inet":  {xpcbTCP4, xpcbTCP6, xpcbUDP4, xpcbUDP6},
+	"inet4": {xpcbTCP4, xpcbUDP4},
+	"inet6": {xpcbTCP6, xpcbUDP6},
 }
 
 // sysctlRaw reads a sysctl, retrying when it grew between the size query and
@@ -84,20 +84,21 @@ func ConnectionsPidWithoutUidsWithContext(ctx context.Context, kind string, pid 
 }
 
 func ConnectionsPidMaxWithContext(ctx context.Context, kind string, pid int32, maxConn int) ([]ConnectionStat, error) {
-	return freebsdConnectionsOf(ctx, kind, pid, maxConn, false)
+	return xpcbConnectionsOf(ctx, kind, pid, maxConn, false)
 }
 
 func ConnectionsPidMaxWithoutUidsWithContext(ctx context.Context, kind string, pid int32, maxConn int) ([]ConnectionStat, error) {
-	return freebsdConnectionsOf(ctx, kind, pid, maxConn, true)
+	return xpcbConnectionsOf(ctx, kind, pid, maxConn, true)
 }
 
-// freebsdConnectionsOf reads the kernel's socket lists and joins them with
-// kern.file, the way sockstat(1) does, without running any command.
-func freebsdConnectionsOf(_ context.Context, kind string, pid int32, maxConn int, skipUids bool) ([]ConnectionStat, error) {
+// xpcbConnectionsOf reads the kernel's socket lists and joins them with
+// kern.file, the way sockstat(1) does, without running any command. FreeBSD
+// and DragonFly export the same lists with different layouts.
+func xpcbConnectionsOf(_ context.Context, kind string, pid int32, maxConn int, skipUids bool) ([]ConnectionStat, error) {
 	if kind == "" {
 		kind = "all"
 	}
-	lists, ok := freebsdConnectionKinds[kind]
+	lists, ok := xpcbConnectionKinds[kind]
 	if !ok {
 		return nil, fmt.Errorf("invalid kind, %s", kind)
 	}
@@ -106,7 +107,7 @@ func freebsdConnectionsOf(_ context.Context, kind string, pid int32, maxConn int
 	if err != nil {
 		return nil, err
 	}
-	files, err := parseFreeBSDSocketFiles(fileBuf, binary.NativeEndian)
+	files, err := parseSocketFiles(fileBuf, binary.NativeEndian)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +121,7 @@ func freebsdConnectionsOf(_ context.Context, kind string, pid int32, maxConn int
 			if err != nil {
 				return nil, err
 			}
-			if pcbs, err = parseFreeBSDPcblist(buf, binary.NativeEndian, l.proto); err != nil {
+			if pcbs, err = parsePcblist(buf, binary.NativeEndian, l.proto); err != nil {
 				return nil, fmt.Errorf("%s: %w", l.sysctl, err)
 			}
 			parsed[l.sysctl] = pcbs
