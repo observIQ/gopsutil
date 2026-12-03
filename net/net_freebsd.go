@@ -5,8 +5,6 @@ package net
 
 import (
 	"context"
-	"encoding/binary"
-	"fmt"
 
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
@@ -19,15 +17,7 @@ func PidsWithContext(_ context.Context) ([]int32, error) {
 // IOCountersWithContext reads interface counters from the NET_RT_IFLIST
 // routing sysctl, the data netstat -ibdnW shows, without running netstat.
 func IOCountersWithContext(_ context.Context, pernic bool) ([]IOCountersStat, error) {
-	// CTL_NET, PF_ROUTE, 0, AF_UNSPEC, NET_RT_IFLIST, 0
-	buf, length, err := common.CallSyscall([]int32{4, 17, 0, 0, 3, 0})
-	if err != nil {
-		return nil, err
-	}
-	if length > uint64(len(buf)) {
-		return nil, fmt.Errorf("NET_RT_IFLIST: length %d past a %d-byte buffer", length, len(buf))
-	}
-	ret, err := parseFreeBSDIflist(buf[:length], binary.NativeEndian)
+	ret, err := iflistCounters(3, freebsdIflist)
 	if err != nil {
 		return nil, err
 	}

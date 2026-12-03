@@ -12,163 +12,44 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
 var portMatch = regexp.MustCompile(`(.*)\.(\d+)$`)
-
-// parseNetstat parses the output of "netstat -inb" (mode "inb") or
-// "netstat -ind" (mode "ind") and merges results into iocs.
-//
-// NetBSD netstat column layout (0-indexed fields after strings.Fields):
-//
-//	-inb with Address    (6 fields):  Name Mtu Network Address   Ibytes  Obytes
-//	-inb without Address (5 fields):  Name Mtu Network          Ibytes  Obytes
-//
-//	-ind with Address    (11 fields): Name Mtu Network Address   Ipkts Ierrs Idrops Opkts Oerrs Colls Odrops
-//	-ind without Address (10 fields): Name Mtu Network          Ipkts Ierrs Idrops Opkts Oerrs Colls Odrops
-//
-// The Address field is present for non-loopback interfaces and absent for
-// loopback (lo0). We detect this via field count and set base accordingly.
-//
-// Reference: https://man.netbsd.org/netstat.1
-func parseNetstat(output, mode string, iocs map[string]IOCountersStat) error {
-	// Minimum field counts when Address is absent.
-	minFields := map[string]int{
-		"inb": 5,
-		"ind": 10,
-	}
-	// Field count when Address is present (base = 1).
-	addrFields := map[string]int{
-		"inb": 6,
-		"ind": 11,
-	}
-
-	seen := make([]string, 0)
-
-	for _, line := range strings.Split(output, "\n") {
-		values := strings.Fields(line)
-		if len(values) < 1 || values[0] == "Name" {
-			continue
-		}
-		if common.StringsHas(seen, values[0]) {
-			continue
-		}
-		if len(values) < minFields[mode] {
-			continue
-		}
-
-		base := 0
-		if len(values) >= addrFields[mode] {
-			base = 1
-		}
-
-		seen = append(seen, values[0])
-
-		n, present := iocs[values[0]]
-		if !present {
-			n = IOCountersStat{Name: values[0]}
-		}
-
-		switch mode {
-		case "inb":
-			recv, err := parseUint(values[base+3])
-			if err != nil {
-				return err
-			}
-			sent, err := parseUint(values[base+4])
-			if err != nil {
-				return err
-			}
-			n.BytesRecv = recv
-			n.BytesSent = sent
-
-		case "ind":
-			// Ipkts Ierrs Idrops Opkts Oerrs Colls Odrops
-			pktsRecv, err := parseUint(values[base+3])
-			if err != nil {
-				return err
-			}
-			errin, err := parseUint(values[base+4])
-			if err != nil {
-				return err
-			}
-			dropin, err := parseUint(values[base+5])
-			if err != nil {
-				return err
-			}
-			pktsSent, err := parseUint(values[base+6])
-			if err != nil {
-				return err
-			}
-			errout, err := parseUint(values[base+7])
-			if err != nil {
-				return err
-			}
-			// values[base+8] = Colls (not mapped to IOCountersStat)
-			dropout, err := parseUint(values[base+9])
-			if err != nil {
-				return err
-			}
-			n.PacketsRecv = pktsRecv
-			n.Errin = errin
-			n.Dropin = dropin
-			n.PacketsSent = pktsSent
-			n.Errout = errout
-			n.Dropout = dropout
-		}
-
-		iocs[n.Name] = n
-	}
-	return nil
-}
-
-func parseUint(s string) (uint64, error) {
-	if s == "-" {
-		return 0, nil
-	}
-	return strconv.ParseUint(s, 10, 64)
-}
 
 // Deprecated: use process.PidsWithContext instead
 func PidsWithContext(_ context.Context) ([]int32, error) {
 	return nil, common.ErrNotImplementedError
 }
 
-func IOCountersWithContext(ctx context.Context, pernic bool) ([]IOCountersStat, error) {
-	netstat, err := exec.LookPath("netstat")
+// IOCountersWithContext reads interface counters from the NET_RT_IFLIST
+// routing sysctl, the data netstat -inbd shows, without running netstat.
+// struct if_data has no output drop counter on NetBSD, so Dropout comes from
+// the send queue, as netstat -d reads it.
+func IOCountersWithContext(_ context.Context, pernic bool) ([]IOCountersStat, error) {
+	ret, err := iflistCounters(6, netbsdIflist)
 	if err != nil {
 		return nil, err
 	}
-
-	outBytes, err := invoke.CommandWithContext(ctx, netstat, "-inb")
-	if err != nil {
-		return nil, err
+	for i := range ret {
+		if ret[i].Name == "" {
+			continue
+		}
+		if drops, err := sendQueueDrops(ret[i].Name); err == nil {
+			ret[i].Dropout = drops
+		}
 	}
-	outPackets, err := invoke.CommandWithContext(ctx, netstat, "-ind")
-	if err != nil {
-		return nil, err
-	}
-
-	iocs := make(map[string]IOCountersStat)
-
-	if err := parseNetstat(string(outBytes), "inb", iocs); err != nil {
-		return nil, err
-	}
-	if err := parseNetstat(string(outPackets), "ind", iocs); err != nil {
-		return nil, err
-	}
-
-	ret := make([]IOCountersStat, 0, len(iocs))
-	for _, ioc := range iocs {
-		ret = append(ret, ioc)
-	}
-
 	if !pernic {
 		return getIOCountersAll(ret), nil
 	}
-
 	return ret, nil
+}
+
+// sendQueueDrops reads net.interfaces.<name>.sndq.drops. Tests replace it.
+var sendQueueDrops = func(name string) (uint64, error) {
+	return unix.SysctlUint64("net.interfaces." + name + ".sndq.drops")
 }
 
 func IOCountersByFileWithContext(ctx context.Context, pernic bool, _ string) ([]IOCountersStat, error) {
