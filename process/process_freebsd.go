@@ -354,12 +354,25 @@ func (*Process) MemoryInfoExWithContext(_ context.Context) (*MemoryInfoExStat, e
 	return nil, common.ErrNotImplementedError
 }
 
-func (*Process) NumFDsWithContext(_ context.Context) (int32, error) {
-	return 0, common.ErrNotImplementedError
+const (
+	kernProcFiledesc = 33 // KERN_PROC_FILEDESC
+	kernProcEnv      = 35 // KERN_PROC_ENV
+)
+
+func (p *Process) NumFDsWithContext(_ context.Context) (int32, error) {
+	buf, _, err := common.CallSyscall([]int32{CTLKern, KernProc, kernProcFiledesc, p.Pid})
+	if err != nil {
+		return 0, err
+	}
+	return countKinfoFileFDs(buf, binary.NativeEndian)
 }
 
-func (*Process) EnvironWithContext(_ context.Context) ([]string, error) {
-	return nil, common.ErrNotImplementedError
+func (p *Process) EnvironWithContext(_ context.Context) ([]string, error) {
+	buf, _, err := common.CallSyscall([]int32{CTLKern, KernProc, kernProcEnv, p.Pid})
+	if err != nil {
+		return nil, err
+	}
+	return splitNulStrings(buf), nil
 }
 
 func (p *Process) getKProc() (*KinfoProc, error) {
