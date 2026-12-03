@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build linux || freebsd || openbsd || netbsd || darwin || solaris
+//go:build linux || freebsd || (openbsd && !ppc64) || netbsd || darwin || solaris
 
 package host
 
