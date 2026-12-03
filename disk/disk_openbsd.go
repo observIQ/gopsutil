@@ -96,14 +96,7 @@ func IOCountersWithContext(_ context.Context, names ...string) (map[string]IOCou
 			continue
 		}
 
-		ds := IOCountersStat{
-			ReadCount:  d.Rxfer,
-			WriteCount: d.Wxfer,
-			ReadBytes:  d.Rbytes,
-			WriteBytes: d.Wbytes,
-			Name:       name,
-		}
-		ret[name] = ds
+		ret[name] = countersFromDiskstats(d, name)
 	}
 
 	return ret, nil
@@ -156,4 +149,20 @@ func SerialNumberWithContext(_ context.Context, _ string) (string, error) {
 
 func LabelWithContext(_ context.Context, _ string) (string, error) {
 	return "", common.ErrNotImplementedError
+}
+
+// countersFromDiskstats converts one diskstats record to an IOCountersStat.
+// ds_time is the time the disk was busy, and ds_busy the number of operations
+// in flight. The kernel keeps no per-direction time, so ReadTime and WriteTime
+// stay 0.
+func countersFromDiskstats(d Diskstats, name string) IOCountersStat {
+	return IOCountersStat{
+		ReadCount:      d.Rxfer,
+		WriteCount:     d.Wxfer,
+		ReadBytes:      d.Rbytes,
+		WriteBytes:     d.Wbytes,
+		IoTime:         uint64(d.Time.Sec)*1000 + uint64(d.Time.Usec)/1000,
+		IopsInProgress: uint64(d.Busy),
+		Name:           name,
+	}
 }
