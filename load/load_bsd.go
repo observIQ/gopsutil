@@ -5,7 +5,7 @@ package load
 
 import (
 	"context"
-	"strings"
+	"encoding/binary"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -38,33 +38,32 @@ func AvgWithContext(_ context.Context) (*AvgStat, error) {
 }
 
 // Misc returns miscellaneous host-wide statistics.
-// darwin use ps command to get process running/blocked count.
-// Almost same as Darwin implementation, but state is different.
 func Misc() (*MiscStat, error) {
 	return MiscWithContext(context.Background())
 }
 
-func MiscWithContext(ctx context.Context) (*MiscStat, error) {
-	out, err := invoke.CommandWithContext(ctx, "ps", "axo", "state")
+// MiscWithContext reports the run queue length and the threads in disk wait
+// from struct vmtotal, the r and b columns of vmstat(8), without running ps.
+// Like procs_running and procs_blocked on Linux, they count threads, and the
+// run queue includes the calling thread.
+func MiscWithContext(_ context.Context) (*MiscStat, error) {
+	buf, rqOffset, size, err := vmtotal()
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(string(out), "\n")
-
-	ret := MiscStat{}
-	for _, l := range lines {
-		if strings.Contains(l, "R") {
-			ret.ProcsRunning++
-		} else if strings.Contains(l, "D") {
-			ret.ProcsBlocked++
-		}
+	running, blocked, err := parseVmtotal(buf, binary.NativeEndian, rqOffset, size)
+	if err != nil {
+		return nil, err
 	}
 
 	created, err := procsCreated()
 	if err != nil {
 		return nil, err
 	}
-	ret.ProcsCreated = created
 
-	return &ret, nil
+	return &MiscStat{
+		ProcsRunning: running,
+		ProcsBlocked: blocked,
+		ProcsCreated: created,
+	}, nil
 }
