@@ -42,3 +42,10 @@ func ConntrackStatsWithContext(_ context.Context, _ bool) ([]ConntrackStat, erro
 func ProtoCountersWithContext(_ context.Context, _ []string) ([]ProtoCountersStat, error) {
 	return nil, common.ErrNotImplementedError
 }
+
+// parsePcblist and parseSocketFiles decode the FreeBSD socket lists for
+// net_xpcb_conn.go.
+var (
+	parsePcblist     = parseFreeBSDPcblist
+	parseSocketFiles = parseFreeBSDSocketFiles
+)
