@@ -34,6 +34,12 @@ build_test:  ## test only buildable
 	GOOS=netbsd go test ./... | $(BUILD_FAIL_PATTERN)
 	GOOS=openbsd go test ./... | $(BUILD_FAIL_PATTERN)
 	GOOS=openbsd GOARCH=ppc64 go test ./... | $(BUILD_FAIL_PATTERN)
+	CGO_ENABLED=0 GOOS=netbsd GOARCH=arm go test ./... | $(BUILD_FAIL_PATTERN)
+	CGO_ENABLED=0 GOOS=netbsd GOARCH=arm64 go test ./... | $(BUILD_FAIL_PATTERN)
+	CGO_ENABLED=0 GOOS=openbsd GOARCH=arm go test ./... | $(BUILD_FAIL_PATTERN)
+	CGO_ENABLED=0 GOOS=openbsd GOARCH=arm64 go test ./... | $(BUILD_FAIL_PATTERN)
+	CGO_ENABLED=0 GOOS=openbsd GOARCH=riscv64 go test ./... | $(BUILD_FAIL_PATTERN)
+	CGO_ENABLED=0 GOOS=dragonfly GOARCH=amd64 go test ./... | $(BUILD_FAIL_PATTERN)
 	GOOS=plan9 go test ./... | $(BUILD_FAIL_PATTERN)
 	CGO_ENABLED=0 GOOS=aix GOARCH=ppc64  go test ./... | $(BUILD_FAIL_PATTERN)
 
