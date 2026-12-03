@@ -164,3 +164,18 @@ func freebsdFixtureDir(t *testing.T, dir, name string) []byte {
 	require.NoError(t, err)
 	return b
 }
+
+// The fixture is NET_RT_IFLIST from DragonFly 6.4.2 (amd64). The expected
+// values were printed from the same buffer by a C program built against the
+// host's net/if.h. DragonFly's vtnet driver leaves the link-level packet
+// counters at 0, and netstat -ibn shows 0 too.
+func TestParseDragonFlyIflist(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "dragonfly", "6.4-amd64", "net.route.iflist"))
+	require.NoError(t, err)
+	got, err := parseIflist(b, binary.LittleEndian, dragonflyIflist)
+	require.NoError(t, err)
+	assert.Equal(t, []IOCountersStat{
+		{Name: "vtnet0", BytesRecv: 15756910, BytesSent: 236584},
+		{Name: "lo0"},
+	}, got)
+}
