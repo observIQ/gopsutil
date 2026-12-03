@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -114,6 +115,7 @@ func IOCountersWithContext(ctx context.Context, names ...string) (map[string]IOC
 	count := int(uint64(length) / uint64(sizeOfdevstat))
 
 	buf = buf[8:] // devstat.all has version in the head.
+	present := make(map[string]struct{}, count)
 	// parse buf to devstat
 	for i := 0; i < count; i++ {
 		b := buf[i*sizeOfdevstat : i*sizeOfdevstat+sizeOfdevstat]
@@ -123,26 +125,78 @@ func IOCountersWithContext(ctx context.Context, names ...string) (map[string]IOC
 		}
 		un := strconv.Itoa(int(d.Unit_number))
 		name := common.IntToString(d.Device_name[:]) + un
+		present[name] = struct{}{}
 
 		if len(names) > 0 && !common.StringsHas(names, name) {
 			continue
 		}
 
-		ds := IOCountersStat{
-			ReadCount:  d.Operations[devstat_READ],
-			WriteCount: d.Operations[devstat_WRITE],
-			ReadBytes:  d.Bytes[devstat_READ],
-			WriteBytes: d.Bytes[devstat_WRITE],
-			ReadTime:   uint64(d.Duration[devstat_READ].Compute() * 1000),
-			WriteTime:  uint64(d.Duration[devstat_WRITE].Compute() * 1000),
-			IoTime:     uint64(d.Busy_time.Compute() * 1000),
-			Name:       name,
-		}
-		ds.SerialNumber, _ = SerialNumberWithContext(ctx, name)
+		ds := countersFromDevstat(d, name)
+		ds.SerialNumber = cachedSerialNumber(ctx, name)
 		ret[name] = ds
 	}
+	pruneSerialCache(present)
 
 	return ret, nil
+}
+
+// countersFromDevstat converts one devstat record to an IOCountersStat.
+func countersFromDevstat(d devstat, name string) IOCountersStat {
+	return IOCountersStat{
+		ReadCount:  d.Operations[devstat_READ],
+		WriteCount: d.Operations[devstat_WRITE],
+		ReadBytes:  d.Bytes[devstat_READ],
+		WriteBytes: d.Bytes[devstat_WRITE],
+		ReadTime:   uint64(d.Duration[devstat_READ].Compute() * 1000),
+		WriteTime:  uint64(d.Duration[devstat_WRITE].Compute() * 1000),
+		IoTime:     uint64(d.Busy_time.Compute() * 1000),
+		// Both counters are uint32 and wrap, so subtract before widening.
+		IopsInProgress: uint64(d.Start_count - d.End_count),
+		Name:           name,
+	}
+}
+
+// serialNumberLookup runs geom, so IOCounters caches its answer per device
+// instead of running geom for every device on every call.
+var (
+	serialNumberLookup = SerialNumberWithContext
+	serialCacheMu      sync.Mutex
+	serialCache        = map[string]string{}
+)
+
+// cachedSerialNumber returns the device's serial number, running geom only the
+// first time a device is seen. A failed lookup is cached as "", since devices
+// geom does not list (pass, cd) would otherwise run it on every call.
+func cachedSerialNumber(ctx context.Context, name string) string {
+	serialCacheMu.Lock()
+	serial, ok := serialCache[name]
+	serialCacheMu.Unlock()
+	if ok {
+		return serial
+	}
+	serial, _ = serialNumberLookup(ctx, name)
+	serialCacheMu.Lock()
+	serialCache[name] = serial
+	serialCacheMu.Unlock()
+	return serial
+}
+
+// pruneSerialCache drops devices that are gone, so a new disk that reuses a
+// device name gets its own serial number.
+func pruneSerialCache(present map[string]struct{}) {
+	serialCacheMu.Lock()
+	defer serialCacheMu.Unlock()
+	for name := range serialCache {
+		if _, ok := present[name]; !ok {
+			delete(serialCache, name)
+		}
+	}
+}
+
+func resetSerialCache() {
+	serialCacheMu.Lock()
+	defer serialCacheMu.Unlock()
+	clear(serialCache)
 }
 
 func (b bintime) Compute() float64 {
