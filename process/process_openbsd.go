@@ -85,7 +85,13 @@ func (*Process) ExeWithContext(_ context.Context) (string, error) {
 }
 
 func (p *Process) CmdlineSliceWithContext(_ context.Context) ([]string, error) {
-	mib := []int32{CTLKern, KernProcArgs, p.Pid, KernProcArgv}
+	return p.procArgs(KernProcArgv, "KERN_PROC_ARGV")
+}
+
+// procArgs reads kern.proc_args for the process: KernProcArgv for the command
+// line or KernProcEnv for the environment.
+func (p *Process) procArgs(what int32, whatName string) ([]string, error) {
+	mib := []int32{CTLKern, KernProcArgs, p.Pid, what}
 	buf, _, err := common.CallSyscall(mib)
 	if err != nil {
 		return nil, err
@@ -114,11 +120,11 @@ func (p *Process) CmdlineSliceWithContext(_ context.Context) ([]string, error) {
 		// outside buf or whose strings are not NUL-terminated, which would
 		// otherwise cause the slice operations below to panic.
 		if offset >= uintptr(len(buf)) {
-			return nil, fmt.Errorf("malformed KERN_PROC_ARGV reply for pid %d: argv pointer out of bounds", p.Pid)
+			return nil, fmt.Errorf("malformed %s reply for pid %d: pointer out of bounds", whatName, p.Pid)
 		}
 		idx := bytes.IndexByte(buf[offset:], 0)
 		if idx < 0 {
-			return nil, fmt.Errorf("malformed KERN_PROC_ARGV reply for pid %d: argv string not NUL-terminated", p.Pid)
+			return nil, fmt.Errorf("malformed %s reply for pid %d: string not NUL-terminated", whatName, p.Pid)
 		}
 		length := uintptr(idx)
 		str := string(buf[offset : offset+length])
@@ -365,12 +371,24 @@ func ProcessesWithContext(ctx context.Context) ([]*Process, error) {
 	return results, nil
 }
 
-func (*Process) NumFDsWithContext(_ context.Context) (int32, error) {
-	return 0, common.ErrNotImplementedError
+const (
+	kernFile      = 73 // KERN_FILE
+	kernFileByPID = 2  // KERN_FILE_BYPID
+)
+
+func (p *Process) NumFDsWithContext(_ context.Context) (int32, error) {
+	buf, length, err := common.CallSyscall([]int32{CTLKern, kernFile, kernFileByPID, p.Pid, sizeOfOpenBSDKinfoFile, math.MaxInt32})
+	if err != nil {
+		return 0, err
+	}
+	if length > uint64(len(buf)) {
+		return 0, fmt.Errorf("kern.file: length %d past a %d-byte buffer", length, len(buf))
+	}
+	return countFixedKinfoFileFDs(buf[:length], binary.NativeEndian)
 }
 
-func (*Process) EnvironWithContext(_ context.Context) ([]string, error) {
-	return nil, common.ErrNotImplementedError
+func (p *Process) EnvironWithContext(_ context.Context) ([]string, error) {
+	return p.procArgs(KernProcEnv, "KERN_PROC_ENV")
 }
 
 func (p *Process) getKProc() (*KinfoProc, error) {
