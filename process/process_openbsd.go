@@ -157,8 +157,12 @@ func (p *Process) CmdlineWithContext(ctx context.Context) (string, error) {
 	return strings.Join(argv, " "), nil
 }
 
-func (*Process) createTimeWithContext(_ context.Context) (int64, error) {
-	return 0, common.ErrNotImplementedError
+func (p *Process) createTimeWithContext(_ context.Context) (int64, error) {
+	k, err := p.getKProc()
+	if err != nil {
+		return 0, err
+	}
+	return int64(k.Ustart_sec)*1000 + int64(k.Ustart_usec)/1000, nil
 }
 
 func (p *Process) StatusWithContext(_ context.Context) ([]string, error) {
