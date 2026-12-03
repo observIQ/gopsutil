@@ -430,3 +430,29 @@ func callKernProcSyscall(op, arg int32) ([]byte, uint64, error) {
 func (*Process) SignalsPendingWithContext(_ context.Context) (SignalInfoStat, error) {
 	return SignalInfoStat{}, common.ErrNotImplementedError
 }
+
+// NumCtxSwitchesWithContext reports the main thread's context switches, as ps
+// shows them. OpenBSD's kinfo_proc has no process-wide total.
+func (p *Process) NumCtxSwitchesWithContext(_ context.Context) (*NumCtxSwitchesStat, error) {
+	k, err := p.getKProc()
+	if err != nil {
+		return nil, err
+	}
+	return &NumCtxSwitchesStat{
+		Voluntary:   int64(k.Uru_nvcsw),
+		Involuntary: int64(k.Uru_nivcsw),
+	}, nil
+}
+
+// PageFaultsWithContext reports the main thread's faults, as ps shows them.
+// OpenBSD's kinfo_proc has no process-wide total and no child counts.
+func (p *Process) PageFaultsWithContext(_ context.Context) (*PageFaultsStat, error) {
+	k, err := p.getKProc()
+	if err != nil {
+		return nil, err
+	}
+	return &PageFaultsStat{
+		MinorFaults: k.Uru_minflt,
+		MajorFaults: k.Uru_majflt,
+	}, nil
+}
