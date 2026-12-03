@@ -22,7 +22,8 @@ type iflistLayout struct {
 }
 
 // The offsets come from offsetof() on FreeBSD 14.5 (amd64) and 15.1 (amd64
-// and arm64), OpenBSD 8.0 (amd64) and NetBSD 11.1 (amd64). They match the
+// and arm64), OpenBSD 8.0 (amd64), NetBSD 11.1 (amd64) and DragonFly 6.4
+// (amd64, its only arch). They match the
 // x/sys/unix IfMsghdr types for the other archs.
 var (
 	freebsdIflist = iflistLayout{
@@ -34,6 +35,11 @@ var (
 		version: 5, ifinfo: 14, addrs: 12, hdrlen: 4, size: 168,
 		ipackets: 24 + 24, ierrors: 24 + 32, opackets: 24 + 40, oerrors: 24 + 48,
 		ibytes: 24 + 64, obytes: 24 + 72, iqdrops: 24 + 96, oqdrops: 24 + 104,
+	}
+	dragonflyIflist = iflistLayout{
+		version: 7, ifinfo: 14, addrs: 12, size: 176,
+		ipackets: 16 + 40, ierrors: 16 + 48, opackets: 16 + 56, oerrors: 16 + 64,
+		ibytes: 16 + 80, obytes: 16 + 88, iqdrops: 16 + 112, oqdrops: 16 + 136,
 	}
 	netbsdIflist = iflistLayout{
 		version: 4, ifinfo: 20, addrs: 4, size: 152,
