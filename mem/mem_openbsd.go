@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build openbsd
+//go:build openbsd && !ppc64
 
 package mem
 
