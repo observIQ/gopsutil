@@ -36,7 +36,7 @@ func TestVirtualMemory(t *testing.T) {
 	case "windows":
 		total = v.Used + v.Available
 		totalStr = "used + available"
-	case "darwin", "openbsd":
+	case "darwin", "openbsd", "dragonfly":
 		total = v.Used + v.Free + v.Cached + v.Inactive
 		totalStr = "used + free + cached + inactive"
 	case "freebsd":
