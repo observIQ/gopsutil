@@ -47,3 +47,26 @@ func splitNulStrings(buf []byte) []string {
 	}
 	return ret
 }
+
+// OpenBSD's struct kinfo_file (sys/sysctl.h) uses fixed-width fields, so its
+// size and the fd_fd offset are the same on every arch.
+const (
+	sizeOfOpenBSDKinfoFile   = 632
+	openBSDKinfoFileFDOffset = 380
+)
+
+// countFixedKinfoFileFDs counts open file descriptors in an OpenBSD kern.file
+// buffer of struct kinfo_file records. Records for the text, working
+// directory, root and trace vnodes carry a negative fd_fd and are left out.
+func countFixedKinfoFileFDs(buf []byte, order binary.ByteOrder) (int32, error) {
+	if len(buf)%sizeOfOpenBSDKinfoFile != 0 {
+		return 0, fmt.Errorf("kinfo_file: %d bytes is not a whole number of %d-byte records", len(buf), sizeOfOpenBSDKinfoFile)
+	}
+	var n int32
+	for off := 0; off < len(buf); off += sizeOfOpenBSDKinfoFile {
+		if int32(order.Uint32(buf[off+openBSDKinfoFileFDOffset:])) >= 0 {
+			n++
+		}
+	}
+	return n, nil
+}
