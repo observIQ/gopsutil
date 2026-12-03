@@ -379,3 +379,27 @@ func (p *Process) getKProc() (*KinfoProc, error) {
 	}
 	return &k, nil
 }
+
+func (p *Process) NumCtxSwitchesWithContext(_ context.Context) (*NumCtxSwitchesStat, error) {
+	k, err := p.getKProc()
+	if err != nil {
+		return nil, err
+	}
+	return &NumCtxSwitchesStat{
+		Voluntary:   int64(k.Rusage.Nvcsw),
+		Involuntary: int64(k.Rusage.Nivcsw),
+	}, nil
+}
+
+func (p *Process) PageFaultsWithContext(_ context.Context) (*PageFaultsStat, error) {
+	k, err := p.getKProc()
+	if err != nil {
+		return nil, err
+	}
+	return &PageFaultsStat{
+		MinorFaults:      uint64(k.Rusage.Minflt),
+		MajorFaults:      uint64(k.Rusage.Majflt),
+		ChildMinorFaults: uint64(k.Rusage_ch.Minflt),
+		ChildMajorFaults: uint64(k.Rusage_ch.Majflt),
+	}, nil
+}
