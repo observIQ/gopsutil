@@ -7,36 +7,55 @@ import (
 	"fmt"
 )
 
-// FreeBSD's struct if_msghdr and struct if_data (net/if.h) use fixed-width
-// fields, so their layout is the same on every arch. The offsets come from
-// offsetof() on FreeBSD 14.5 (amd64) and 15.1 (amd64 and arm64), which agree.
+// iflistLayout describes a BSD struct if_msghdr and the struct if_data inside
+// it. These use fixed-width fields, so one layout holds for every arch of an
+// OS. Offsets are in bytes from the start of the message; oqdrops is 0 when
+// the OS has no ifi_oqdrops.
+type iflistLayout struct {
+	version, ifinfo byte // RTM_VERSION, RTM_IFINFO
+	addrs           int  // ifm_addrs
+	hdrlen          int  // ifm_hdrlen, or 0 when the header has a fixed size
+	size            int  // sizeof(struct if_msghdr)
+
+	ipackets, ierrors, opackets, oerrors int
+	ibytes, obytes, iqdrops, oqdrops     int
+}
+
+// The offsets come from offsetof() on FreeBSD 14.5 (amd64) and 15.1 (amd64
+// and arm64), OpenBSD 8.0 (amd64) and NetBSD 11.1 (amd64). They match the
+// x/sys/unix IfMsghdr types for the other archs.
+var (
+	freebsdIflist = iflistLayout{
+		version: 5, ifinfo: 14, addrs: 4, size: 168,
+		ipackets: 16 + 24, ierrors: 16 + 32, opackets: 16 + 40, oerrors: 16 + 48,
+		ibytes: 16 + 64, obytes: 16 + 72, iqdrops: 16 + 96, oqdrops: 16 + 104,
+	}
+	openbsdIflist = iflistLayout{
+		version: 5, ifinfo: 14, addrs: 12, hdrlen: 4, size: 168,
+		ipackets: 24 + 24, ierrors: 24 + 32, opackets: 24 + 40, oerrors: 24 + 48,
+		ibytes: 24 + 64, obytes: 24 + 72, iqdrops: 24 + 96, oqdrops: 24 + 104,
+	}
+	netbsdIflist = iflistLayout{
+		version: 4, ifinfo: 20, addrs: 4, size: 152,
+		ipackets: 16 + 32, ierrors: 16 + 40, opackets: 16 + 48, oerrors: 16 + 56,
+		ibytes: 16 + 72, obytes: 16 + 80, iqdrops: 16 + 104,
+	}
+)
+
 const (
-	freebsdRTMVersion = 5  // RTM_VERSION
-	freebsdRTMIfinfo  = 14 // RTM_IFINFO
-	freebsdRTAIfp     = 0x10
-	freebsdAFLink     = 18
-	sizeOfIfMsghdr    = 168
-	ifmAddrs          = 4
-	ifmData           = 16 // struct if_data
-	ifiIpackets       = ifmData + 24
-	ifiIerrors        = ifmData + 32
-	ifiOpackets       = ifmData + 40
-	ifiOerrors        = ifmData + 48
-	ifiIbytes         = ifmData + 64
-	ifiObytes         = ifmData + 72
-	ifiIqdrops        = ifmData + 96
-	ifiOqdrops        = ifmData + 104
+	rtaIfp            = 0x10 // RTA_IFP
+	afLink            = 18   // AF_LINK
 	sdlNlen           = 5
 	sdlData           = 8
 	sizeOfRtMsgHeader = 4 // msglen, version, type
 )
 
-// parseFreeBSDIflist decodes a NET_RT_IFLIST routing sysctl buffer into
-// per-interface counters, the values netstat -ibdnW shows on each <Link#N>
-// row. The buffer holds one RTM_IFINFO message per interface, each followed
-// by its RTM_NEWADDR messages, which are skipped. The name comes from the
+// parseIflist decodes a NET_RT_IFLIST routing sysctl buffer into
+// per-interface counters, the values netstat -i shows on each <Link> row. The
+// buffer holds one RTM_IFINFO message per interface, each followed by its
+// RTM_NEWADDR messages, which are skipped. The name comes from the
 // sockaddr_dl that follows struct if_msghdr.
-func parseFreeBSDIflist(buf []byte, order binary.ByteOrder) ([]IOCountersStat, error) {
+func parseIflist(buf []byte, order binary.ByteOrder, l iflistLayout) ([]IOCountersStat, error) {
 	var ret []IOCountersStat
 	for off := 0; off < len(buf); {
 		if len(buf)-off < sizeOfRtMsgHeader {
@@ -48,33 +67,40 @@ func parseFreeBSDIflist(buf []byte, order binary.ByteOrder) ([]IOCountersStat, e
 		}
 		msg := buf[off : off+msglen]
 		off += msglen
-		if msg[2] != freebsdRTMVersion || msg[3] != freebsdRTMIfinfo {
+		if msg[2] != l.version || msg[3] != l.ifinfo {
 			continue
 		}
-		if msglen < sizeOfIfMsghdr {
+		if msglen < l.size {
 			return nil, fmt.Errorf("iflist: RTM_IFINFO of %d bytes", msglen)
 		}
+		hdr := l.size
+		if l.hdrlen != 0 {
+			hdr = int(order.Uint16(msg[l.hdrlen:]))
+		}
 		name := ""
-		if int32(order.Uint32(msg[ifmAddrs:]))&freebsdRTAIfp != 0 {
-			sdl := msg[sizeOfIfMsghdr:]
-			if len(sdl) > sdlData && sdl[1] == freebsdAFLink {
+		if int32(order.Uint32(msg[l.addrs:]))&rtaIfp != 0 && hdr < msglen {
+			sdl := msg[hdr:]
+			if len(sdl) > sdlData && sdl[1] == afLink {
 				if end := sdlData + int(sdl[sdlNlen]); end <= len(sdl) {
 					name = string(sdl[sdlData:end])
 				}
 			}
 		}
 		u64 := func(o int) uint64 { return order.Uint64(msg[o:]) }
-		ret = append(ret, IOCountersStat{
+		c := IOCountersStat{
 			Name:        name,
-			PacketsRecv: u64(ifiIpackets),
-			Errin:       u64(ifiIerrors),
-			PacketsSent: u64(ifiOpackets),
-			Errout:      u64(ifiOerrors),
-			BytesRecv:   u64(ifiIbytes),
-			BytesSent:   u64(ifiObytes),
-			Dropin:      u64(ifiIqdrops),
-			Dropout:     u64(ifiOqdrops),
-		})
+			PacketsRecv: u64(l.ipackets),
+			Errin:       u64(l.ierrors),
+			PacketsSent: u64(l.opackets),
+			Errout:      u64(l.oerrors),
+			BytesRecv:   u64(l.ibytes),
+			BytesSent:   u64(l.obytes),
+			Dropin:      u64(l.iqdrops),
+		}
+		if l.oqdrops != 0 {
+			c.Dropout = u64(l.oqdrops)
+		}
+		ret = append(ret, c)
 	}
 	return ret, nil
 }
