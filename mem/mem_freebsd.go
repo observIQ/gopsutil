@@ -6,6 +6,7 @@ package mem
 import (
 	"context"
 	"errors"
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -166,15 +167,35 @@ func SwapMemoryWithContext(_ context.Context) (*SwapMemoryStat, error) {
 // swapTotals returns the total and used swap in bytes, summed over every swap
 // device. Both are 0 when no swap is configured.
 func swapTotals(pageSize uint64) (total, used uint64, err error) {
-	n, err := sysctlUint("vm.nswapdev")
+	devs, err := swapDevs()
 	if err != nil {
 		return 0, 0, err
 	}
+	for _, d := range devs {
+		total += d.total
+		used += d.used
+	}
+	return total * pageSize, used * pageSize, nil
+}
 
+// swapDev is one vm.swap_info entry, in pages.
+type swapDev struct {
+	dev         uint64
+	total, used uint64
+}
+
+// swapDevs reads every vm.swap_info entry.
+func swapDevs() ([]swapDev, error) {
+	n, err := sysctlUint("vm.nswapdev")
+	if err != nil {
+		return nil, err
+	}
+
+	ret := make([]swapDev, 0, n)
 	for i := 0; i < int(n); i++ {
 		buf, err := sysctlRaw("vm.swap_info", i)
 		if err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 
 		// first, try to parse with version 2
@@ -184,17 +205,59 @@ func swapTotals(pageSize uint64) (total, used uint64, err error) {
 			// this is version 1, so try to parse again
 			xsw := (*xswdev11)(unsafe.Pointer(&buf[0]))
 			if xsw.Version != XSWDEV_VERSION11 {
-				return 0, 0, errors.New("xswdev version mismatch(11)")
+				return nil, errors.New("xswdev version mismatch(11)")
 			}
-			total += uint64(xsw.NBlks)
-			used += uint64(xsw.Used)
+			ret = append(ret, swapDev{dev: uint64(xsw.Dev), total: uint64(xsw.NBlks), used: uint64(xsw.Used)})
 		case xsw.Version != XSWDEV_VERSION:
-			return 0, 0, errors.New("xswdev version mismatch")
+			return nil, errors.New("xswdev version mismatch")
 		default:
-			total += uint64(xsw.NBlks)
-			used += uint64(xsw.Used)
+			ret = append(ret, swapDev{dev: xsw.Dev, total: uint64(xsw.NBlks), used: uint64(xsw.Used)})
 		}
 	}
+	return ret, nil
+}
 
-	return total * pageSize, used * pageSize, nil
+// devName returns the /dev name of a device number from kern.devname, the
+// lookup devname(3) makes. Tests replace it.
+var devName = func(dev uint64) (string, error) {
+	name := []byte("kern.devname")
+	buf := make([]byte, 64)
+	n := uintptr(len(buf))
+	if _, _, errno := unix.Syscall6(unix.SYS___SYSCTLBYNAME,
+		uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)),
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)),
+		uintptr(unsafe.Pointer(&dev)), unsafe.Sizeof(dev)); errno != 0 {
+		return "", errno
+	}
+	return common.ByteToString(buf[:n]), nil
+}
+
+func SwapDevices() ([]*SwapDevice, error) {
+	return SwapDevicesWithContext(context.Background())
+}
+
+// SwapDevicesWithContext reads each device from vm.swap_info, the data
+// swapctl(8) shows, without running it.
+func SwapDevicesWithContext(_ context.Context) ([]*SwapDevice, error) {
+	pageSize, err := sysctlUint("vm.stats.vm.v_page_size")
+	if err != nil {
+		return nil, err
+	}
+	devs, err := swapDevs()
+	if err != nil {
+		return nil, err
+	}
+	ret := make([]*SwapDevice, 0, len(devs))
+	for _, d := range devs {
+		name, err := devName(d.dev)
+		if err != nil || name == "" {
+			name = fmt.Sprintf("#%#x", d.dev)
+		}
+		ret = append(ret, &SwapDevice{
+			Name:      "/dev/" + name,
+			UsedBytes: d.used * pageSize,
+			FreeBytes: (d.total - d.used) * pageSize,
+		})
+	}
+	return ret, nil
 }
