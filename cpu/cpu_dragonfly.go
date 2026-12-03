@@ -20,7 +20,7 @@ import (
 var (
 	ClocksPerSec   = float64(128)
 	cpuMatch       = regexp.MustCompile(`^CPU:`)
-	originMatch    = regexp.MustCompile(`Origin\s*=\s*"(.+)"\s+Id\s*=\s*(.+)\s+Stepping\s*=\s*(.+)`)
+	originMatch    = regexp.MustCompile(`Origin\s*=\s*"(.+)"\s+Id\s*=\s*0x([0-9a-fA-F]+)\s+Stepping\s*=\s*(\d+)`)
 	featuresMatch  = regexp.MustCompile(`Features=.+<(.+)>`)
 	featuresMatch2 = regexp.MustCompile(`Features2=[a-f\dx]+<(.+)>`)
 	cpuEnd         = regexp.MustCompile(`^Trying to mount root`)
@@ -36,13 +36,17 @@ func init() {
 	}
 }
 
+// kern.cp_time and kern.cp_times count microseconds, not clock ticks
+// (sys/kern/kern_clock.c).
+const cpTimeUnit = 1e6
+
 func timeStat(name string, t *cpuTimes) *TimesStat {
 	return &TimesStat{
-		User:   float64(t.User) / ClocksPerSec,
-		Nice:   float64(t.Nice) / ClocksPerSec,
-		System: float64(t.Sys) / ClocksPerSec,
-		Idle:   float64(t.Idle) / ClocksPerSec,
-		Irq:    float64(t.Intr) / ClocksPerSec,
+		User:   float64(t.User) / cpTimeUnit,
+		Nice:   float64(t.Nice) / cpTimeUnit,
+		System: float64(t.Sys) / cpTimeUnit,
+		Idle:   float64(t.Idle) / cpTimeUnit,
+		Irq:    float64(t.Intr) / cpTimeUnit,
 		CPU:    name,
 	}
 }
@@ -138,7 +142,12 @@ func parseDmesgBoot(fileName string) (InfoStat, error) {
 			break
 		} else if matches := originMatch.FindStringSubmatch(line); matches != nil {
 			c.VendorID = matches[1]
-			t, err := strconv.ParseInt(matches[2], 10, 32)
+			id, err := strconv.ParseUint(matches[2], 16, 32)
+			if err != nil {
+				return c, fmt.Errorf("unable to parse DragonflyBSD CPU Id from %q: %w", line, err)
+			}
+			c.Family, c.Model = cpuidFamilyModel(uint32(id))
+			t, err := strconv.ParseInt(matches[3], 10, 32)
 			if err != nil {
 				return c, fmt.Errorf("unable to parse DragonflyBSD CPU stepping information from %q: %w", line, err)
 			}
@@ -159,4 +168,18 @@ func parseDmesgBoot(fileName string) (InfoStat, error) {
 
 func CountsWithContext(_ context.Context, _ bool) (int, error) {
 	return runtime.NumCPU(), nil
+}
+
+// cpuidFamilyModel decodes the family and model from a CPUID leaf 1
+// signature, the "Id" DragonFly's dmesg prints. They are decimal, as on Linux.
+func cpuidFamilyModel(id uint32) (family, model string) {
+	fam := (id >> 8) & 0xf
+	mod := (id >> 4) & 0xf
+	if fam == 0xf {
+		fam += (id >> 20) & 0xff
+	}
+	if fam == 0x6 || fam >= 0xf {
+		mod |= ((id >> 16) & 0xf) << 4
+	}
+	return strconv.FormatUint(uint64(fam), 10), strconv.FormatUint(uint64(mod), 10)
 }
