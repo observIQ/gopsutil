@@ -13,7 +13,6 @@ import (
 	"math"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"unsafe"
 
@@ -192,14 +191,15 @@ func (p *Process) StatusWithContext(_ context.Context) ([]string, error) {
 	return []string{s}, nil
 }
 
-func (p *Process) ForegroundWithContext(ctx context.Context) (bool, error) {
-	// see https://github.com/shirou/gopsutil/issues/596#issuecomment-432707831 for implementation details
-	pid := p.Pid
-	out, err := invoke.CommandWithContext(ctx, "ps", "-o", "stat=", "-p", strconv.Itoa(int(pid)))
+// ForegroundWithContext reports whether the process is in the foreground
+// process group of its controlling terminal, the test ps(1) uses for "+".
+func (p *Process) ForegroundWithContext(_ context.Context) (bool, error) {
+	k, err := p.getKProc()
 	if err != nil {
 		return false, err
 	}
-	return strings.IndexByte(string(out), '+') != -1, nil
+	const psControlt = 0x1 // PS_CONTROLT, sys/proc.h
+	return k.Psflags&psControlt != 0 && k.X_pgid == k.Tpgid, nil
 }
 
 func (p *Process) UidsWithContext(_ context.Context) ([]uint32, error) {
