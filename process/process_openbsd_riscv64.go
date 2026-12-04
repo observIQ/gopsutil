@@ -155,6 +155,7 @@ type KinfoProc struct {
 	Uutime_usec  uint32
 	Ustime_sec   uint32
 	Ustime_usec  uint32
+	Pad_cgo_0    [4]byte
 	Uru_maxrss   uint64
 	Uru_ixrss    uint64
 	Uru_idrss    uint64
