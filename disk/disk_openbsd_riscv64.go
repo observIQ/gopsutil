@@ -21,6 +21,7 @@ type (
 	Diskstats struct {
 		Name       [16]int8
 		Busy       int32
+		Pad_cgo_0  [4]byte
 		Rxfer      uint64
 		Wxfer      uint64
 		Seek       uint64

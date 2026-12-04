@@ -17,22 +17,25 @@ const (
 	sizeOfDiskstats = 0x70
 )
 
-type Diskstats struct {
-	Name       [16]int8
-	Busy       int32
-	Rxfer      uint64
-	Wxfer      uint64
-	Seek       uint64
-	Rbytes     uint64
-	Wbytes     uint64
-	Attachtime Timeval
-	Timestamp  Timeval
-	Time       Timeval
-}
-type Timeval struct {
-	Sec  int64
-	Usec int64
-}
+type (
+	Diskstats struct {
+		Name       [16]int8
+		Busy       int32
+		Pad_cgo_0  [4]byte
+		Rxfer      uint64
+		Wxfer      uint64
+		Seek       uint64
+		Rbytes     uint64
+		Wbytes     uint64
+		Attachtime Timeval
+		Timestamp  Timeval
+		Time       Timeval
+	}
+	Timeval struct {
+		Sec  int64
+		Usec int64
+	}
+)
 
 type (
 	Diskstat struct{}
