@@ -5,6 +5,7 @@ package cpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"unsafe"
@@ -115,11 +116,16 @@ func InfoWithContext(_ context.Context) ([]InfoStat, error) {
 
 	c := InfoStat{}
 
+	// hw.cpuspeed is EOPNOTSUPP without a frequency driver (VMs, many arm64
+	// and riscv64 boards). Leave Mhz at 0 there rather than failing Info.
 	mhz, err := unix.SysctlUint32("hw.cpuspeed")
-	if err != nil {
+	switch {
+	case err == nil:
+		c.Mhz = float64(mhz)
+	case errors.Is(err, unix.EOPNOTSUPP):
+	default:
 		return nil, err
 	}
-	c.Mhz = float64(mhz)
 
 	ncpu, err := unix.SysctlUint32("hw.ncpuonline")
 	if err != nil {
