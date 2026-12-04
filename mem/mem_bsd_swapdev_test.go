@@ -14,9 +14,10 @@ import (
 
 // TestSwapDevicesWithoutSwapctl runs SwapDevices with nothing in PATH, so it
 // fails while SwapDevices needs the swapctl command. The devices must add up
-// to SwapMemory's total, give or take a page per device: NetBSD's uvm keeps
-// the first page of each device out of its swap total, while swapctl reports
-// the whole device.
+// to SwapMemory's total, give or take two pages per device: uvm keeps the
+// first page of each device out of its swap total, and drops a partial last
+// page when the device size is not a whole number of pages, while swapctl
+// reports the whole device.
 func TestSwapDevicesWithoutSwapctl(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	devs, err := SwapDevices()
@@ -29,7 +30,7 @@ func TestSwapDevicesWithoutSwapctl(t *testing.T) {
 		assert.True(t, strings.HasPrefix(d.Name, "/"), "device name %q", d.Name)
 		total += d.UsedBytes + d.FreeBytes
 	}
-	slack := uint64(len(devs)) * uint64(os.Getpagesize())
+	slack := 2 * uint64(len(devs)) * uint64(os.Getpagesize())
 	assert.GreaterOrEqual(t, total, sw.Total)
 	assert.LessOrEqual(t, total, sw.Total+slack)
 }
