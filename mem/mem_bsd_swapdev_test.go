@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build freebsd || netbsd || dragonfly || (openbsd && !ppc64)
+//go:build freebsd || netbsd || dragonfly || openbsd
 
 package mem
 
