@@ -33,7 +33,7 @@ const (
 
 const (
 	sizeOfKinfoVmentry = 0x50
-	sizeOfKinfoProc    = 0x270
+	sizeOfKinfoProc    = 0x288
 )
 
 const (
@@ -139,7 +139,7 @@ type KinfoProc struct {
 	Usrpri       uint8
 	Nice         uint8
 	Xstat        uint16
-	Acflag       uint16
+	Spare        uint16
 	Comm         [24]int8
 	Wmesg        [8]uint8
 	Wchan        uint64
@@ -155,6 +155,7 @@ type KinfoProc struct {
 	Uutime_usec  uint32
 	Ustime_sec   uint32
 	Ustime_usec  uint32
+	Pad_cgo_0    [4]byte
 	Uru_maxrss   uint64
 	Uru_ixrss    uint64
 	Uru_idrss    uint64
@@ -172,7 +173,7 @@ type KinfoProc struct {
 	Uctime_sec   uint32
 	Uctime_usec  uint32
 	Psflags      uint32
-	Spare        int32
+	Acflag       uint32
 	Svuid        uint32
 	Svgid        uint32
 	Emul         [8]uint8
@@ -182,6 +183,7 @@ type KinfoProc struct {
 	Tid          int32
 	Rtableid     uint32
 	Pledge       uint64
+	Name         [24]uint8
 }
 
 type Priority struct{}
