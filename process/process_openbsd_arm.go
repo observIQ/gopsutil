@@ -32,8 +32,8 @@ const (
 )
 
 const (
-	sizeOfKinfoVmentry = 0x38
-	sizeOfKinfoProc    = 0x264
+	sizeOfKinfoVmentry = 0x40
+	sizeOfKinfoProc    = 0x288
 )
 
 const (
@@ -54,13 +54,15 @@ type (
 )
 
 type Timespec struct {
-	Sec  int64
-	Nsec int32
+	Sec       int64
+	Nsec      int32
+	Pad_cgo_0 [4]byte
 }
 
 type Timeval struct {
-	Sec  int64
-	Usec int32
+	Sec       int64
+	Usec      int32
+	Pad_cgo_0 [4]byte
 }
 
 type Rusage struct {
@@ -139,11 +141,11 @@ type KinfoProc struct {
 	Usrpri       uint8
 	Nice         uint8
 	Xstat        uint16
-	Acflag       uint16
+	Spare        uint16
 	Comm         [24]int8
-	Wmesg        [8]int8
+	Wmesg        [8]uint8
 	Wchan        uint64
-	Login        [32]int8
+	Login        [32]uint8
 	Vm_rssize    int32
 	Vm_tsize     int32
 	Vm_dsize     int32
@@ -155,6 +157,7 @@ type KinfoProc struct {
 	Uutime_usec  uint32
 	Ustime_sec   uint32
 	Ustime_usec  uint32
+	Pad_cgo_0    [4]byte
 	Uru_maxrss   uint64
 	Uru_ixrss    uint64
 	Uru_idrss    uint64
@@ -171,16 +174,18 @@ type KinfoProc struct {
 	Uru_nivcsw   uint64
 	Uctime_sec   uint32
 	Uctime_usec  uint32
-	Psflags      int32
-	Spare        int32
+	Psflags      uint32
+	Acflag       uint32
 	Svuid        uint32
 	Svgid        uint32
-	Emul         [8]int8
+	Emul         [8]uint8
 	Rlim_rss_cur uint64
 	Cpuid        uint64
 	Vm_map_size  uint64
 	Tid          int32
 	Rtableid     uint32
+	Pledge       uint64
+	Name         [24]uint8
 }
 
 type Priority struct{}
@@ -191,6 +196,7 @@ type KinfoVmentry struct {
 	Guard          uint32
 	Fspace         uint32
 	Fspace_augment uint32
+	Pad_cgo_0      [4]byte
 	Offset         uint64
 	Wired_count    int32
 	Etype          int32
@@ -199,5 +205,5 @@ type KinfoVmentry struct {
 	Advice         int32
 	Inheritance    int32
 	Flags          uint8
-	Pad_cgo_0      [3]byte
+	Pad_cgo_1      [7]byte
 }
