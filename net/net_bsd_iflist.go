@@ -7,14 +7,18 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
 // iflistCounters reads per-interface counters from the NET_RT_IFLIST routing
 // sysctl (CTL_NET, PF_ROUTE, 0, AF_UNSPEC, NET_RT_IFLIST, 0), the data
-// netstat -i shows, without running netstat.
+// netstat -i shows, without running netstat. PF_ROUTE differs by OS: 17 on
+// FreeBSD and OpenBSD, 34 on NetBSD, where 17 is the old AF_OROUTE that only
+// kernels built with the 5.0 compat code answer.
 func iflistCounters(netRtIflist int32, l iflistLayout) ([]IOCountersStat, error) {
-	buf, length, err := common.CallSyscall([]int32{4, 17, 0, 0, netRtIflist, 0})
+	buf, length, err := common.CallSyscall([]int32{unix.CTL_NET, unix.AF_ROUTE, 0, unix.AF_UNSPEC, netRtIflist, 0})
 	if err != nil {
 		return nil, err
 	}
