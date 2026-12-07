@@ -6,6 +6,7 @@ package mem
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"runtime"
 	"unsafe"
 
@@ -33,7 +34,7 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 	if err != nil {
 		return nil, err
 	}
-	bufmem, err := unix.SysctlUint64("vm.bufmem")
+	bufmem, err := sysctlUint("vm.bufmem")
 	if err != nil {
 		return nil, err
 	}
@@ -130,4 +131,31 @@ func SwapDevicesWithContext(_ context.Context) ([]*SwapDevice, error) {
 	}
 	got = min(got, n)
 	return parseNetBSDSwapents(buf[:int(got)*size], binary.NativeEndian, size)
+}
+
+// decodeSysctlUint decodes an unsigned integer sysctl value of 4 or 8 bytes.
+// Some sysctls, such as vm.bufmem, are a C long, which is 4 bytes on 32-bit
+// kernels, so unix.SysctlUint64 fails there with EIO.
+func decodeSysctlUint(b []byte) (uint64, error) {
+	switch len(b) {
+	case 4:
+		return uint64(binary.NativeEndian.Uint32(b)), nil
+	case 8:
+		return binary.NativeEndian.Uint64(b), nil
+	default:
+		return 0, fmt.Errorf("unexpected sysctl value size %d", len(b))
+	}
+}
+
+// sysctlUint reads an unsigned integer sysctl of either width.
+func sysctlUint(name string) (uint64, error) {
+	b, err := unix.SysctlRaw(name)
+	if err != nil {
+		return 0, err
+	}
+	v, err := decodeSysctlUint(b)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", name, err)
+	}
+	return v, nil
 }
