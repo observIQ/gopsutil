@@ -63,6 +63,8 @@ func MiscWithContext(_ context.Context) (*MiscStat, error) {
 		return nil, err
 	}
 	ret.Ctxt, ret.SysCalls, ret.Interrupts = int(t.PSwitch), int(t.Syscall), int(t.DevIntrs)
+	// Forks since boot, the same count Linux reports as processes in /proc/stat.
+	ret.ProcsCreated = int(t.SysFork)
 
 	return ret, nil
 }
