@@ -62,7 +62,7 @@ func TestMiscWithContext_CountersFromPerfstat(t *testing.T) {
 	aixProcesses = func() ([]common.AIXProcess, error) { return nil, nil }
 	aixThreads = func() ([]common.AIXThread, error) { return nil, nil }
 	perfstatCPUTotalStat = func() (*common.PerfstatCPUTotal, error) {
-		return &common.PerfstatCPUTotal{PSwitch: 134399557, Syscall: 111916845, DevIntrs: 5057134}, nil
+		return &common.PerfstatCPUTotal{PSwitch: 134399557, Syscall: 111916845, SysFork: 412870, DevIntrs: 5057134}, nil
 	}
 
 	misc, err := MiscWithContext(context.Background())
@@ -70,4 +70,5 @@ func TestMiscWithContext_CountersFromPerfstat(t *testing.T) {
 	assert.Equal(t, 134399557, misc.Ctxt)
 	assert.Equal(t, 111916845, misc.SysCalls)
 	assert.Equal(t, 5057134, misc.Interrupts)
+	assert.Equal(t, 412870, misc.ProcsCreated)
 }

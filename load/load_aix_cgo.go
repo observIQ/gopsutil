@@ -77,6 +77,8 @@ func MiscWithContext(ctx context.Context) (*MiscStat, error) {
 	var cpuStat C.perfstat_cpu_total_t
 	if rc := C.perfstat_cpu_total(nil, &cpuStat, C.sizeof_perfstat_cpu_total_t, 1); rc == 1 {
 		ret.ProcsBlocked = int(cpuStat.iowait) + int(cpuStat.physio)
+		// Forks since boot, the same count Linux reports as processes in /proc/stat.
+		ret.ProcsCreated = int(cpuStat.sysfork)
 	}
 
 	// Populate system-wide counters from perfstat.
