@@ -9,6 +9,7 @@ type uvmSwap struct {
 	pageSize  uint64 // bytes per page
 	swPages   uint64 // swap pages configured
 	swInUse   uint64 // swap pages in use
+	swOnly    uint64 // swap pages in use whose page is not also in RAM
 	pgSwapIn  uint64 // pages swapped in
 	pgSwapOut uint64 // pages swapped out
 	faults    uint64 // page faults
@@ -36,4 +37,10 @@ func (u uvmSwap) swapMemoryStat() *SwapMemoryStat {
 func (u uvmSwap) applyTo(v *VirtualMemoryStat) {
 	v.SwapTotal = u.swPages * u.pageSize
 	v.SwapFree = (u.swPages - u.swInUse) * u.pageSize
+	// Swap pages in use whose page is also in RAM: the same meaning as
+	// Linux's SwapCached. UVM updates swpgonly apart from swpginuse, so a
+	// read can briefly see it larger; report 0 then instead of wrapping.
+	if u.swInUse > u.swOnly {
+		v.SwapCached = (u.swInUse - u.swOnly) * u.pageSize
+	}
 }
