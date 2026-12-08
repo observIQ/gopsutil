@@ -92,6 +92,7 @@ func uvmSwapFromUvmexp(u *unix.Uvmexp) uvmSwap {
 		pageSize:  uint64(u.Pagesize),
 		swPages:   uint64(u.Swpages),
 		swInUse:   uint64(u.Swpginuse),
+		swOnly:    uint64(u.Swpgonly),
 		pgSwapIn:  uint64(u.Pgswapin),
 		pgSwapOut: uint64(u.Pgswapout),
 		faults:    uint64(u.Faults),

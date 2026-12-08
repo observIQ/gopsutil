@@ -30,12 +30,20 @@ func TestUVMSwapMemoryStatNoSwap(t *testing.T) {
 
 func TestUVMApplyTo(t *testing.T) {
 	vm := &VirtualMemoryStat{Total: 1}
-	uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250}.applyTo(vm)
-	assert.Equal(t, &VirtualMemoryStat{Total: 1, SwapTotal: 4096000, SwapFree: 3072000}, vm)
+	uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, swOnly: 200}.applyTo(vm)
+	assert.Equal(t, &VirtualMemoryStat{Total: 1, SwapTotal: 4096000, SwapFree: 3072000, SwapCached: 204800}, vm)
+}
+
+// swpgonly is updated without the lock that guards swpginuse, so a read can
+// briefly see it above swpginuse. SwapCached must not wrap around.
+func TestUVMApplyToSwapOnlyAboveInUse(t *testing.T) {
+	vm := &VirtualMemoryStat{}
+	uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, swOnly: 251}.applyTo(vm)
+	assert.Equal(t, &VirtualMemoryStat{SwapTotal: 4096000, SwapFree: 3072000}, vm)
 }
 
 func TestUVMSwapFromUvmexp(t *testing.T) {
-	u := &unix.Uvmexp{Pagesize: 4096, Swpages: 1000, Swpginuse: 250, Pgswapin: 10, Pgswapout: 20, Faults: 12345}
-	assert.Equal(t, uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, pgSwapIn: 10, pgSwapOut: 20, faults: 12345},
+	u := &unix.Uvmexp{Pagesize: 4096, Swpages: 1000, Swpginuse: 250, Swpgonly: 200, Pgswapin: 10, Pgswapout: 20, Faults: 12345}
+	assert.Equal(t, uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, swOnly: 200, pgSwapIn: 10, pgSwapOut: 20, faults: 12345},
 		uvmSwapFromUvmexp(u))
 }
