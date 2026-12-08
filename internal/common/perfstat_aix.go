@@ -95,7 +95,9 @@ type PerfstatCPUTotal struct {
 	Wait        uint64
 	PSwitch     uint64 // context switches
 	Syscall     uint64
-	_           [176 - 128]byte
+	_           [144 - 128]byte
+	SysFork     uint64 // fork system calls
+	_           [176 - 152]byte
 	DevIntrs    uint64 // device interrupts
 	_           [192 - 184]byte
 	Lbolt       int64
