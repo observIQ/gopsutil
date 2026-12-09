@@ -30,6 +30,7 @@ var (
 	sysctlString = unix.Sysctl
 	sysctlUint32 = unix.SysctlUint32
 	sysctlUint64 = unix.SysctlUint64
+	cpTime       = common.CallSyscall
 )
 
 func init() {
@@ -48,7 +49,7 @@ func TimesWithContext(_ context.Context, percpu bool) ([]TimesStat, error) {
 	ret := make([]TimesStat, 0)
 	if !percpu {
 		mib := []int32{ctlKern, kernCpTime}
-		buf, _, err := common.CallSyscall(mib)
+		buf, _, err := cpTime(mib)
 		if err != nil {
 			return ret, err
 		}
@@ -58,16 +59,16 @@ func TimesWithContext(_ context.Context, percpu bool) ([]TimesStat, error) {
 		times := (*cpuTimes)(unsafe.Pointer(&buf[0]))
 		ret = append(ret, TimesStat{
 			CPU:    "cpu-total",
-			User:   float64(times.User),
-			Nice:   float64(times.Nice),
-			System: float64(times.Sys),
-			Idle:   float64(times.Idle),
-			Irq:    float64(times.Intr),
+			User:   float64(times.User) / ClocksPerSec,
+			Nice:   float64(times.Nice) / ClocksPerSec,
+			System: float64(times.Sys) / ClocksPerSec,
+			Idle:   float64(times.Idle) / ClocksPerSec,
+			Irq:    float64(times.Intr) / ClocksPerSec,
 		})
 		return ret, nil
 	}
 
-	ncpu, err := unix.SysctlUint32("hw.ncpu")
+	ncpu, err := sysctlUint32("hw.ncpu")
 	if err != nil {
 		return ret, err
 	}
@@ -75,7 +76,7 @@ func TimesWithContext(_ context.Context, percpu bool) ([]TimesStat, error) {
 	var i uint32
 	for i = 0; i < ncpu; i++ {
 		mib := []int32{ctlKern, kernCpTime, int32(i)}
-		buf, _, err := common.CallSyscall(mib)
+		buf, _, err := cpTime(mib)
 		if err != nil {
 			return ret, err
 		}
@@ -86,11 +87,11 @@ func TimesWithContext(_ context.Context, percpu bool) ([]TimesStat, error) {
 		stats := (*cpuTimes)(unsafe.Pointer(&buf[0]))
 		ret = append(ret, TimesStat{
 			CPU:    fmt.Sprintf("cpu%d", i),
-			User:   float64(stats.User),
-			Nice:   float64(stats.Nice),
-			System: float64(stats.Sys),
-			Idle:   float64(stats.Idle),
-			Irq:    float64(stats.Intr),
+			User:   float64(stats.User) / ClocksPerSec,
+			Nice:   float64(stats.Nice) / ClocksPerSec,
+			System: float64(stats.Sys) / ClocksPerSec,
+			Idle:   float64(stats.Idle) / ClocksPerSec,
+			Irq:    float64(stats.Intr) / ClocksPerSec,
 		})
 	}
 
