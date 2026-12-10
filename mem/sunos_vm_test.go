@@ -4,6 +4,7 @@ package mem
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -76,6 +77,19 @@ func (f fakeSunOSRunner) run(_ context.Context, name string, _ ...string) ([]byt
 		return []byte(f.kstatOut), f.kstatErr
 	}
 	return nil, errors.New("unexpected command " + name)
+}
+
+// Oracle Solaris 11.4 CBE (11.4.90) adds an "encrypted" column to swap -l.
+const solarisCBESwapL = "swapfile                 dev            swaplo      blocks        free encrypted\n" +
+	"/dev/zvol/dsk/rpool/swap 231,5               0     4194304     4194296       yes\n"
+
+func TestSunOSSwapDevices_SolarisCBE(t *testing.T) {
+	d, err := sunosSwapDevices(context.Background(), fakeSunOSRunner{swapOut: solarisCBESwapL}.run, "/usr/sbin/swap")
+	require.NoError(t, err)
+	require.Len(t, d, 1)
+	assert.Equal(t, "/dev/zvol/dsk/rpool/swap", d[0].Name)
+	assert.Equal(t, uint64(4194296*512), d[0].FreeBytes)
+	assert.Equal(t, uint64(8*512), d[0].UsedBytes)
 }
 
 func TestSunOSSwapDevices(t *testing.T) {
@@ -158,5 +172,253 @@ func TestParseSwapsCommandOutputSunOS(t *testing.T) {
 	} {
 		_, err := parseSwapsCommandOutput(bad)
 		assert.Error(t, err, bad)
+	}
+}
+
+// fakeSunOSCommands answers each command, by base name, with canned output or an error.
+type fakeSunOSCommands map[string]struct {
+	out string
+	err error
+}
+
+func (f fakeSunOSCommands) run(_ context.Context, name string, _ ...string) ([]byte, error) {
+	r, ok := f[filepath.Base(name)]
+	if !ok {
+		return nil, errors.New("unexpected command " + name)
+	}
+	return []byte(r.out), r.err
+}
+
+func pages(n int64) func() (int64, error) { return func() (int64, error) { return n, nil } }
+
+func failingPages() (int64, error) { return 0, errors.New("sysconf failed") }
+
+const (
+	gib           = 1024 * 1024 * 1024
+	sunosPageSize = 4096
+	sunosPrtconf  = "System Configuration:  Oracle Corporation  i86pc\nMemory size: 16384 Megabytes\n"
+)
+
+// sunosZoneMemory is a non-global zone with 8 GiB of physical memory, 3 GiB of it available.
+func sunosZoneMemory(physcap string) (sunosMemory, fakeSunOSCommands) {
+	cmds := fakeSunOSCommands{
+		"zonename": {out: "gpz\n"},
+		"kstat":    {out: physcap},
+		"swap":     {out: sunosSwapL},
+	}
+	return sunosMemory{
+		run:         cmds.run,
+		swapPath:    "/usr/sbin/swap",
+		pageSize:    sunosPageSize,
+		physPages:   pages(8 * gib / sunosPageSize),
+		avPhysPages: pages(3 * gib / sunosPageSize),
+	}, cmds
+}
+
+// sunosGlobalMemory is the global zone, where prtconf reports 16 GiB and 4 GiB is available.
+func sunosGlobalMemory() (sunosMemory, fakeSunOSCommands) {
+	cmds := fakeSunOSCommands{
+		"zonename": {out: "global\n"},
+		"prtconf":  {out: sunosPrtconf},
+		"pagesize": {out: "4096\n"},
+		"swap":     {out: sunosSwapL},
+	}
+	return sunosMemory{
+		run:         cmds.run,
+		swapPath:    "/usr/sbin/swap",
+		pageSize:    sunosPageSize,
+		physPages:   pages(16 * gib / sunosPageSize),
+		avPhysPages: pages(4 * gib / sunosPageSize),
+	}, cmds
+}
+
+func TestSunOSZoneMemoryCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kstatOut string
+		kstatErr error
+		want     uint64
+	}{
+		// A capped zone reports its capped-memory physical cap in bytes.
+		{name: "capped", kstatOut: "memory_cap:1:capped:physcap\t2147483648\n", want: 2147483648},
+		// OmniOS reports an uncapped zone's physcap as a huge sentinel, not as a limit.
+		{name: "uncapped sentinel", kstatOut: "memory_cap:1:open:physcap\t17592186040320\n", want: 8 * gib},
+		// A cap of 0 means no cap.
+		{name: "uncapped zero", kstatOut: "memory_cap:1:open:physcap\t0\n", want: 8 * gib},
+		// A cap above the memory the zone can see does not limit it.
+		{name: "cap above physical", kstatOut: "memory_cap:1:big:physcap\t17179869184\n", want: 8 * gib},
+		// Systems without the physcap kstat have no cap to report.
+		{name: "no physcap kstat", kstatOut: "", want: 8 * gib},
+		{name: "kstat fails", kstatOut: "kstat: no matching statistics\n", kstatErr: errors.New("exit status 1"), want: 8 * gib},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, cmds := sunosZoneMemory("")
+			cmds["kstat"] = struct {
+				out string
+				err error
+			}{tc.kstatOut, tc.kstatErr}
+			got, err := m.zoneMemoryCapacity(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestSunOSZoneMemoryCapacity_Errors(t *testing.T) {
+	for _, out := range []string{
+		"memory_cap:1:a:physcap\t1\nmemory_cap:2:b:physcap\t2\n",
+		"memory_cap:1:a:physcap\tx\n",
+	} {
+		m, _ := sunosZoneMemory(out)
+		_, err := m.zoneMemoryCapacity(context.Background())
+		assert.Error(t, err, out)
+	}
+}
+
+func TestSunOSPhysicalMemory(t *testing.T) {
+	m := sunosMemory{pageSize: sunosPageSize, physPages: pages(1024)}
+	got, err := m.physicalMemory()
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1024*sunosPageSize), got)
+
+	m.physPages = failingPages
+	_, err = m.physicalMemory()
+	assert.EqualError(t, err, "sysconf failed")
+}
+
+func TestSunOSVirtualMemory_Global(t *testing.T) {
+	m, _ := sunosGlobalMemory()
+	v, err := m.virtualMemory(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(16*gib), v.Total)
+	assert.Equal(t, uint64(4*gib), v.Available)
+	assert.Equal(t, uint64(4*gib), v.Free)
+	assert.Equal(t, uint64(12*gib), v.Used)
+	assert.InDelta(t, 75.0, v.UsedPercent, 0.0001)
+	assert.Equal(t, uint64(4194296*512), v.SwapTotal)
+	assert.Equal(t, uint64(4182096*512), v.SwapFree)
+}
+
+// A non-global zone reports what sysconf(_SC_AVPHYS_PAGES) leaves it: on illumos, its cap
+// minus its resident memory when capped, and the system's free memory when not.
+func TestSunOSVirtualMemory_Zone(t *testing.T) {
+	for _, tc := range []struct {
+		name, physcap string
+		total, used   uint64
+		usedPercent   float64
+	}{
+		{name: "capped", physcap: "memory_cap:1:gpz:physcap\t4294967296\n", total: 4 * gib, used: 1 * gib, usedPercent: 25},
+		{name: "uncapped", physcap: "memory_cap:1:gpz:physcap\t17592186040320\n", total: 8 * gib, used: 5 * gib, usedPercent: 62.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := sunosZoneMemory(tc.physcap)
+			v, err := m.virtualMemory(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tc.total, v.Total)
+			assert.Equal(t, uint64(3*gib), v.Available)
+			assert.Equal(t, uint64(3*gib), v.Free)
+			assert.Equal(t, tc.used, v.Used)
+			assert.InDelta(t, tc.usedPercent, v.UsedPercent, 0.0001)
+			assert.Equal(t, uint64(4194296*512), v.SwapTotal)
+		})
+	}
+}
+
+// Solaris may report the system's free memory to a capped zone, which can be more than the
+// cap. Available never exceeds Total.
+func TestSunOSVirtualMemory_ZoneAvailableAboveCap(t *testing.T) {
+	m, _ := sunosZoneMemory("memory_cap:1:gpz:physcap\t2147483648\n")
+	v, err := m.virtualMemory(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2*gib), v.Total)
+	assert.Equal(t, uint64(2*gib), v.Available)
+	assert.Equal(t, uint64(2*gib), v.Free)
+	assert.Zero(t, v.Used)
+	assert.Zero(t, v.UsedPercent)
+}
+
+// Swap is best effort: VirtualMemory still reports memory when swap -l fails.
+func TestSunOSVirtualMemory_SwapFails(t *testing.T) {
+	m, cmds := sunosGlobalMemory()
+	cmds["swap"] = struct {
+		out string
+		err error
+	}{"swap: permission denied\n", errors.New("exit status 1")}
+	v, err := m.virtualMemory(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(16*gib), v.Total)
+	assert.Zero(t, v.SwapTotal)
+}
+
+func TestSunOSVirtualMemory_Errors(t *testing.T) {
+	failed := struct {
+		out string
+		err error
+	}{"", errors.New("exit status 1")}
+	for _, tc := range []struct {
+		name  string
+		setup func() sunosMemory
+		want  string
+	}{
+		{name: "zonename fails", want: "exit status 1", setup: func() sunosMemory {
+			m, cmds := sunosGlobalMemory()
+			cmds["zonename"] = failed
+			return m
+		}},
+		{name: "prtconf fails", want: "exit status 1", setup: func() sunosMemory {
+			m, cmds := sunosGlobalMemory()
+			cmds["prtconf"] = failed
+			return m
+		}},
+		{name: "prtconf without memory size", want: "memory size not contained in output of prtconf", setup: func() sunosMemory {
+			m, cmds := sunosGlobalMemory()
+			cmds["prtconf"] = struct {
+				out string
+				err error
+			}{"System Configuration:  Oracle Corporation  i86pc\n", nil}
+			return m
+		}},
+		{name: "prtconf memory size overflows", want: "value out of range", setup: func() sunosMemory {
+			m, cmds := sunosGlobalMemory()
+			cmds["prtconf"] = struct {
+				out string
+				err error
+			}{"Memory size: 99999999999999999999999 Megabytes\n", nil}
+			return m
+		}},
+		{name: "pagesize fails", want: "exit status 1", setup: func() sunosMemory {
+			m, cmds := sunosGlobalMemory()
+			cmds["pagesize"] = failed
+			return m
+		}},
+		{name: "pagesize not a number", want: "invalid syntax", setup: func() sunosMemory {
+			m, cmds := sunosGlobalMemory()
+			cmds["pagesize"] = struct {
+				out string
+				err error
+			}{"four\n", nil}
+			return m
+		}},
+		{name: "global avphys fails", want: "sysconf failed", setup: func() sunosMemory {
+			m, _ := sunosGlobalMemory()
+			m.avPhysPages = failingPages
+			return m
+		}},
+		{name: "zone phys fails", want: "sysconf failed", setup: func() sunosMemory {
+			m, _ := sunosZoneMemory("memory_cap:1:gpz:physcap\t2147483648\n")
+			m.physPages = failingPages
+			return m
+		}},
+		{name: "zone avphys fails", want: "sysconf failed", setup: func() sunosMemory {
+			m, _ := sunosZoneMemory("memory_cap:1:gpz:physcap\t2147483648\n")
+			m.avPhysPages = failingPages
+			return m
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.setup().virtualMemory(context.Background())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
 	}
 }

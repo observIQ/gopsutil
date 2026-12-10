@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -178,4 +179,168 @@ func parseSwapsCommandOutput(output string) ([]*SwapDevice, error) {
 	}
 
 	return swapDevices, nil
+}
+
+var kstatMatch = regexp.MustCompile(`(\S+)\s+(\S*)`)
+
+// sunosMemory gathers the VirtualMemory figures on illumos and Solaris. Tests replace the
+// commands and the sysconf(3C) page counts with fakes.
+type sunosMemory struct {
+	run         sunosRunner
+	swapPath    string
+	pageSize    uint64
+	physPages   func() (int64, error) // sysconf(_SC_PHYS_PAGES)
+	avPhysPages func() (int64, error) // sysconf(_SC_AVPHYS_PAGES)
+}
+
+func (m sunosMemory) virtualMemory(ctx context.Context) (*VirtualMemoryStat, error) {
+	result := &VirtualMemoryStat{}
+
+	zoneName, err := m.zoneName(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if zoneName == "global" {
+		capacity, err := m.globalZoneMemoryCapacity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result.Total = capacity
+		freemem, err := m.globalZoneFreeMemory(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result.Available = freemem
+		result.Free = freemem
+		result.Used = result.Total - result.Free
+	} else {
+		capacity, err := m.zoneMemoryCapacity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result.Total = capacity
+		available, err := m.zoneAvailableMemory()
+		if err != nil {
+			return nil, err
+		}
+		// Solaris may report the system's free memory to a capped zone, which can exceed the cap.
+		result.Available = min(available, result.Total)
+		result.Free = result.Available
+		result.Used = result.Total - result.Available
+	}
+	if result.Total > 0 {
+		result.UsedPercent = float64(result.Used) / float64(result.Total) * 100.0
+	}
+
+	// Swap is best effort: without it the memory figures above are still right.
+	if devices, err := sunosSwapDevices(ctx, m.run, m.swapPath); err == nil {
+		result.SwapTotal, result.SwapFree = sunosSwapTotals(devices)
+	}
+
+	return result, nil
+}
+
+func (m sunosMemory) zoneName(ctx context.Context) (string, error) {
+	out, err := m.run(ctx, "zonename")
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(string(out)), nil
+}
+
+var globalZoneMemoryCapacityMatch = regexp.MustCompile(`[Mm]emory size: (\d+) Megabytes`)
+
+func (m sunosMemory) globalZoneMemoryCapacity(ctx context.Context) (uint64, error) {
+	out, err := m.run(ctx, "prtconf")
+	if err != nil {
+		return 0, err
+	}
+
+	match := globalZoneMemoryCapacityMatch.FindAllStringSubmatch(string(out), -1)
+	if len(match) != 1 {
+		return 0, errors.New("memory size not contained in output of prtconf")
+	}
+
+	totalMB, err := strconv.ParseUint(match[0][1], 10, 64)
+	if err != nil {
+		return 0, err
+	}
+
+	return totalMB * 1024 * 1024, nil
+}
+
+func (m sunosMemory) globalZoneFreeMemory(ctx context.Context) (uint64, error) {
+	output, err := m.run(ctx, "pagesize")
+	if err != nil {
+		return 0, err
+	}
+
+	pagesize, err := strconv.ParseUint(strings.TrimSpace(string(output)), 10, 64)
+	if err != nil {
+		return 0, err
+	}
+
+	free, err := m.avPhysPages()
+	if err != nil {
+		return 0, err
+	}
+
+	return uint64(free) * pagesize, nil
+}
+
+// physicalMemory returns the physical memory this zone sees: sysconf(_SC_PHYS_PAGES) times
+// the page size. In a non-global zone with a memory cap, illumos already bounds
+// _SC_PHYS_PAGES by the cap.
+func (m sunosMemory) physicalMemory() (uint64, error) {
+	pages, err := m.physPages()
+	if err != nil {
+		return 0, err
+	}
+	return uint64(pages) * m.pageSize, nil
+}
+
+// zoneAvailableMemory returns sysconf(_SC_AVPHYS_PAGES) times the page size. In a capped
+// non-global zone, illumos reports the cap minus the zone's resident memory there.
+func (m sunosMemory) zoneAvailableMemory() (uint64, error) {
+	pages, err := m.avPhysPages()
+	if err != nil {
+		return 0, err
+	}
+	return uint64(pages) * m.pageSize, nil
+}
+
+// zoneMemoryCapacity returns the memory size of a non-global zone: its capped-memory
+// physical cap (the physcap kstat, in bytes), bounded by the physical memory the zone sees.
+// An uncapped zone has no limit, so it gets physical memory: physcap is then 0, or on OmniOS
+// a huge sentinel (17592186040320), and systems without the physcap kstat have no cap to
+// report.
+func (m sunosMemory) zoneMemoryCapacity(ctx context.Context) (uint64, error) {
+	phys, err := m.physicalMemory()
+	if err != nil {
+		return 0, err
+	}
+
+	out, err := m.run(ctx, "kstat", "-p", "-c", "zone_memory_cap", "memory_cap:*:*:physcap")
+	if err != nil {
+		return phys, nil
+	}
+
+	kstats := kstatMatch.FindAllStringSubmatch(string(out), -1)
+	if len(kstats) == 0 {
+		return phys, nil
+	}
+	if len(kstats) != 1 {
+		return 0, fmt.Errorf("expected 1 kstat, found %d", len(kstats))
+	}
+
+	physcap, err := strconv.ParseUint(kstats[0][2], 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	if physcap == 0 || physcap > phys {
+		return phys, nil
+	}
+	return physcap, nil
 }
