@@ -3,6 +3,7 @@ package cpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -104,12 +105,11 @@ func InfoWithContext(_ context.Context) ([]InfoStat, error) {
 		return nil, err
 	}
 
-	var u32 uint32
-	if u32, err = unix.SysctlUint32("hw.clockrate"); err != nil {
+	if c.Mhz, err = cpuMhz(unix.SysctlUint32); err != nil {
 		return nil, err
 	}
-	c.Mhz = float64(u32)
 
+	var u32 uint32
 	if u32, err = unix.SysctlUint32("hw.ncpu"); err != nil {
 		return nil, err
 	}
@@ -183,4 +183,21 @@ func CountsWithContext(_ context.Context, logical bool) (int, error) {
 		return int(n), nil
 	}
 	return runtime.NumCPU(), nil
+}
+
+// cpuMhz returns the CPU clock rate in MHz. hw.clockrate is only provided
+// on x86 and armv7 (where it reads 0 except on Armada 38x), so a missing or
+// zero value falls back to the cpufreq driver's dev.cpu.0.freq. When neither
+// gives a rate it is unknown and 0 is returned without an error.
+func cpuMhz(sysctlUint32 func(string) (uint32, error)) (float64, error) {
+	for _, name := range []string{"hw.clockrate", "dev.cpu.0.freq"} {
+		v, err := sysctlUint32(name)
+		if err != nil && !errors.Is(err, unix.ENOENT) {
+			return 0, err
+		}
+		if err == nil && v > 0 {
+			return float64(v), nil
+		}
+	}
+	return 0, nil
 }
