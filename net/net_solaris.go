@@ -132,8 +132,8 @@ func PidsWithContext(_ context.Context) ([]int32, error) {
 	return nil, common.ErrNotImplementedError
 }
 
-func ConnectionsWithContext(_ context.Context, _ string) ([]ConnectionStat, error) {
-	return []ConnectionStat{}, common.ErrNotImplementedError
+func ConnectionsWithContext(ctx context.Context, kind string) ([]ConnectionStat, error) {
+	return ConnectionsPidWithContext(ctx, kind, 0)
 }
 
 func ConnectionsMaxWithContext(ctx context.Context, kind string, maxConn int) ([]ConnectionStat, error) {
@@ -164,6 +164,53 @@ func ConnectionsPidMaxWithoutUidsWithContext(ctx context.Context, kind string, p
 	return connectionsPidMaxWithoutUidsWithContext(ctx, kind, pid, maxConn, true)
 }
 
-func connectionsPidMaxWithoutUidsWithContext(_ context.Context, _ string, _ int32, _ int, _ bool) ([]ConnectionStat, error) {
-	return []ConnectionStat{}, common.ErrNotImplementedError
+// sunosConnectionKinds lists the netstat(8) -f/-P pairs for each connection kind.
+var sunosConnectionKinds = map[string][]struct {
+	af, proto string
+	family    uint32
+	sockType  uint32
+}{
+	"tcp4": {{"inet", "tcp", sunosAFInet, sunosSockStream}},
+	"tcp6": {{"inet6", "tcp", sunosAFInet6, sunosSockStream}},
+	"udp4": {{"inet", "udp", sunosAFInet, sunosSockDgram}},
+	"udp6": {{"inet6", "udp", sunosAFInet6, sunosSockDgram}},
+}
+
+func init() {
+	k := sunosConnectionKinds
+	k["tcp"] = append(append(k["tcp"], k["tcp4"]...), k["tcp6"]...)
+	k["udp"] = append(append(k["udp"], k["udp4"]...), k["udp6"]...)
+	k["inet4"] = append(append(k["inet4"], k["tcp4"]...), k["udp4"]...)
+	k["inet6"] = append(append(k["inet6"], k["tcp6"]...), k["udp6"]...)
+	k["inet"] = append(append(k["inet"], k["inet4"]...), k["inet6"]...)
+	k["all"] = k["inet"]
+	k[""] = k["inet"]
+}
+
+// connectionsPidMaxWithoutUidsWithContext reads connections with netstat(8), which does not
+// report the owning process, so only pid 0 (every connection) is supported.
+func connectionsPidMaxWithoutUidsWithContext(ctx context.Context, kind string, pid int32, maxConn int, _ bool) ([]ConnectionStat, error) {
+	if pid != 0 {
+		return []ConnectionStat{}, common.ErrNotImplementedError
+	}
+	kinds, ok := sunosConnectionKinds[kind]
+	if !ok {
+		return nil, fmt.Errorf("invalid kind, %s", kind)
+	}
+	ret := []ConnectionStat{}
+	for _, k := range kinds {
+		out, err := invoke.CommandWithContext(ctx, "netstat", "-an", "-f", k.af, "-P", k.proto)
+		if err != nil {
+			return nil, fmt.Errorf("could not execute netstat: %w", err)
+		}
+		conns, err := parseSunOSNetstat(string(out), k.family, k.sockType)
+		if err != nil {
+			return nil, err
+		}
+		ret = append(ret, conns...)
+	}
+	if maxConn > 0 && len(ret) > maxConn {
+		ret = ret[:maxConn]
+	}
+	return ret, nil
 }
