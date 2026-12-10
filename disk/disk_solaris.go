@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -205,29 +204,8 @@ func UsageWithContext(_ context.Context, path string) (*UsageStat, error) {
 		return nil, fmt.Errorf("unable to call statvfs(2) on %q: %w", path, err)
 	}
 
-	usageStat := &UsageStat{
-		Path:   path,
-		Fstype: common.IntToString(statvfs.Basetype[:]),
-		Total:  statvfs.Blocks * statvfs.Frsize,
-		Free:   statvfs.Bfree * statvfs.Frsize,
-		Used:   (statvfs.Blocks - statvfs.Bfree) * statvfs.Frsize,
-
-		// NOTE: ZFS (and FreeBZSD's UFS2) use dynamic inode/dnode allocation.
-		// Explicitly return a near-zero value for InodesUsedPercent so that nothing
-		// attempts to garbage collect based on a lack of available inodes/dnodes.
-		// Similarly, don't use the zero value to prevent divide-by-zero situations
-		// and inject a faux near-zero value.  Filesystems evolve.  Has your
-		// filesystem evolved?  Probably not if you care about the number of
-		// available inodes.
-		InodesTotal:       1024.0 * 1024.0,
-		InodesUsed:        1024.0,
-		InodesFree:        math.MaxUint64,
-		InodesUsedPercent: (1024.0 / (1024.0 * 1024.0)) * 100.0,
-	}
-
-	usageStat.UsedPercent = (float64(usageStat.Used) / float64(usageStat.Total)) * 100.0
-
-	return usageStat, nil
+	return sunosUsage(path, common.IntToString(statvfs.Basetype[:]), statvfs.Blocks, statvfs.Bfree,
+		statvfs.Bavail, statvfs.Frsize, statvfs.Files, statvfs.Ffree), nil
 }
 
 func SerialNumberWithContext(ctx context.Context, name string) (string, error) {
