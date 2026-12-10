@@ -2,12 +2,14 @@
 package cpu
 
 import (
+	"errors"
 	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
@@ -32,5 +34,71 @@ func TestParseDmesgBoot(t *testing.T) {
 		assert.Equalf(t, num, tt.cpuNum, "parseDmesgBoot wrong length(%s), %v", tt.file, err)
 		assert.Equalf(t, v.Cores, tt.cores, "parseDmesgBoot wrong core(%s), %v", tt.file, err)
 		assert.Truef(t, common.StringsContains(v.Flags, "fpu"), "parseDmesgBoot fail to parse features(%s), %v", tt.file, err)
+	}
+}
+
+func TestCPUMhz(t *testing.T) {
+	errOther := errors.New("sysctl failed")
+	tests := []struct {
+		name    string
+		values  map[string]uint32
+		errs    map[string]error
+		want    float64
+		wantErr error
+	}{
+		{
+			name:   "hw.clockrate present",
+			values: map[string]uint32{"hw.clockrate": 2200, "dev.cpu.0.freq": 1800},
+			want:   2200,
+		},
+		{
+			name:   "no hw.clockrate, cpufreq attached",
+			values: map[string]uint32{"dev.cpu.0.freq": 1800},
+			want:   1800,
+		},
+		{
+			name: "no frequency source at all",
+			want: 0,
+		},
+		{
+			name:   "hw.clockrate is zero, cpufreq attached",
+			values: map[string]uint32{"hw.clockrate": 0, "dev.cpu.0.freq": 1800},
+			want:   1800,
+		},
+		{
+			name:   "hw.clockrate and dev.cpu.0.freq are zero",
+			values: map[string]uint32{"hw.clockrate": 0, "dev.cpu.0.freq": 0},
+			want:   0,
+		},
+		{
+			name:    "hw.clockrate fails for another reason",
+			errs:    map[string]error{"hw.clockrate": errOther},
+			wantErr: errOther,
+		},
+		{
+			name:    "dev.cpu.0.freq fails for another reason",
+			errs:    map[string]error{"dev.cpu.0.freq": errOther},
+			wantErr: errOther,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sysctl := func(name string) (uint32, error) {
+				if err, ok := tt.errs[name]; ok {
+					return 0, err
+				}
+				if v, ok := tt.values[name]; ok {
+					return v, nil
+				}
+				return 0, unix.ENOENT
+			}
+			got, err := cpuMhz(sysctl)
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.InDelta(t, tt.want, got, 0)
+		})
 	}
 }
