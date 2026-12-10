@@ -30,6 +30,7 @@ build_test:  ## test only buildable
 	# The following operating systems are tested only for successful builds.
 	# Value testing is not performed.
 	GOOS=solaris go test ./... | $(BUILD_FAIL_PATTERN)
+	GOOS=illumos GOARCH=amd64 go test ./... | $(BUILD_FAIL_PATTERN)
 	GOOS=dragonfly go test ./... | $(BUILD_FAIL_PATTERN)
 	GOOS=netbsd go test ./... | $(BUILD_FAIL_PATTERN)
 	GOOS=openbsd go test ./... | $(BUILD_FAIL_PATTERN)
