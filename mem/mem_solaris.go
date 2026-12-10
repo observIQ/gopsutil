@@ -7,13 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/tklauser/go-sysconf"
-
-	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
 // VirtualMemory for Solaris is a minimal implementation which only returns
@@ -51,6 +51,11 @@ func VirtualMemoryWithContext(ctx context.Context) (*VirtualMemoryStat, error) {
 		result.Total = capacity
 	}
 
+	// Swap is best effort: without it the memory figures above are still right.
+	if devices, err := SwapDevicesWithContext(ctx); err == nil {
+		result.SwapTotal, result.SwapFree = sunosSwapTotals(devices)
+	}
+
 	return result, nil
 }
 
@@ -58,8 +63,10 @@ func SwapMemory() (*SwapMemoryStat, error) {
 	return SwapMemoryWithContext(context.Background())
 }
 
-func SwapMemoryWithContext(_ context.Context) (*SwapMemoryStat, error) {
-	return nil, common.ErrNotImplementedError
+// SwapMemoryWithContext reports swap device totals from swap(8) -l and the paging
+// counters from the per-CPU vm kstats.
+func SwapMemoryWithContext(ctx context.Context) (*SwapMemoryStat, error) {
+	return sunosSwapMemory(ctx, invoke.CommandWithContext, sunosSwapPath(exec.LookPath), uint64(os.Getpagesize()))
 }
 
 func zoneName(ctx context.Context) (string, error) {
@@ -132,80 +139,10 @@ func nonGlobalZoneMemoryCapacity(ctx context.Context) (uint64, error) {
 	return memSizeBytes, nil
 }
 
-const swapCommand = "swap"
-
-// The blockSize as reported by `swap -l`. See https://docs.oracle.com/cd/E23824_01/html/821-1459/fsswap-52195.html
-const blockSize = 512
-
-// swapctl column indexes
-const (
-	nameCol = 0
-	// devCol = 1
-	// swaploCol = 2
-	totalBlocksCol = 3
-	freeBlocksCol  = 4
-)
-
 func SwapDevices() ([]*SwapDevice, error) {
 	return SwapDevicesWithContext(context.Background())
 }
 
 func SwapDevicesWithContext(ctx context.Context) ([]*SwapDevice, error) {
-	output, err := invoke.CommandWithContext(ctx, swapCommand, "-l")
-	if err != nil {
-		return nil, fmt.Errorf("could not execute %q: %w", swapCommand, err)
-	}
-
-	return parseSwapsCommandOutput(string(output))
-}
-
-func parseSwapsCommandOutput(output string) ([]*SwapDevice, error) {
-	lines := strings.Split(output, "\n")
-	if len(lines) == 0 {
-		return nil, fmt.Errorf("could not parse output of %q: no lines in %q", swapCommand, output)
-	}
-
-	// Check header headerFields are as expected.
-	headerFields := strings.Fields(lines[0])
-	if len(headerFields) < freeBlocksCol {
-		return nil, fmt.Errorf("couldn't parse %q: too few fields in header %q", swapCommand, lines[0])
-	}
-	if headerFields[nameCol] != "swapfile" {
-		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[nameCol], "swapfile")
-	}
-	if headerFields[totalBlocksCol] != "blocks" {
-		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[totalBlocksCol], "blocks")
-	}
-	if headerFields[freeBlocksCol] != "free" {
-		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[freeBlocksCol], "free")
-	}
-
-	var swapDevices []*SwapDevice
-	for _, line := range lines[1:] {
-		if line == "" {
-			continue // the terminal line is typically empty
-		}
-		fields := strings.Fields(line)
-		if len(fields) < freeBlocksCol {
-			return nil, fmt.Errorf("couldn't parse %q: too few fields", swapCommand)
-		}
-
-		totalBlocks, err := strconv.ParseUint(fields[totalBlocksCol], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("couldn't parse 'Size' column in %q: %w", swapCommand, err)
-		}
-
-		freeBlocks, err := strconv.ParseUint(fields[freeBlocksCol], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("couldn't parse 'Used' column in %q: %w", swapCommand, err)
-		}
-
-		swapDevices = append(swapDevices, &SwapDevice{
-			Name:      fields[nameCol],
-			UsedBytes: (totalBlocks - freeBlocks) * blockSize,
-			FreeBytes: freeBlocks * blockSize,
-		})
-	}
-
-	return swapDevices, nil
+	return sunosSwapDevices(ctx, invoke.CommandWithContext, sunosSwapPath(exec.LookPath))
 }
