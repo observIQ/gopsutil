@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: BSD-3-Clause
+package mem
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// sunosRunner runs a command and returns its output with stderr merged in, as
+// common.Invoke does. Tests replace it with a fake.
+type sunosRunner func(ctx context.Context, name string, arg ...string) ([]byte, error)
+
+const swapCommand = "swap"
+
+// sunosSwapPath finds swap(8), which lives in /usr/sbin, outside many service PATHs.
+func sunosSwapPath(lookPath func(string) (string, error)) string {
+	if p, err := lookPath(swapCommand); err == nil {
+		return p
+	}
+	return "/usr/sbin/" + swapCommand
+}
+
+// sunosSwapMemory reports swap device totals from swap(8) -l and the paging counters from
+// the per-CPU vm kstats. swap -l can fail where the kstats still work (a non-global zone may
+// not list the swap devices), so the device totals are best effort and stay 0 then.
+func sunosSwapMemory(ctx context.Context, run sunosRunner, swapPath string, pageSize uint64) (*SwapMemoryStat, error) {
+	out, err := run(ctx, "kstat", "-p", "cpu::vm:")
+	if err != nil {
+		return nil, fmt.Errorf("could not execute kstat: %w", err)
+	}
+	ret, err := parseSunOSKstatVM(string(out), pageSize)
+	if err != nil {
+		return nil, err
+	}
+	if devices, err := sunosSwapDevices(ctx, run, swapPath); err == nil {
+		ret.Total, ret.Free = sunosSwapTotals(devices)
+	}
+	ret.Used = ret.Total - ret.Free
+	if ret.Total > 0 {
+		ret.UsedPercent = float64(ret.Used) / float64(ret.Total) * 100.0
+	}
+	return ret, nil
+}
+
+// sunosSwapDevices lists the swap devices from swap(8) -l.
+func sunosSwapDevices(ctx context.Context, run sunosRunner, swapPath string) ([]*SwapDevice, error) {
+	output, err := run(ctx, swapPath, "-l")
+	// swap -l exits 1 when the system has no swap device, and says so on stderr.
+	if sunosNoSwapDevices(string(output)) {
+		return []*SwapDevice{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not execute %q: %w", swapCommand, err)
+	}
+	return parseSwapsCommandOutput(string(output))
+}
+
+// parseSunOSKstatVM sums the per-CPU vm kstats from `kstat -p cpu::vm:` (illumos and
+// Solaris). The kernel counts swap and paging in pages; they are reported in bytes, as on
+// Linux and the BSDs. PgFault counts every address-space fault (as_fault); PgMajFault counts
+// the faults that needed I/O (maj_fault).
+func parseSunOSKstatVM(out string, pageSize uint64) (*SwapMemoryStat, error) {
+	ret := &SwapMemoryStat{}
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		parts := strings.Split(fields[0], ":")
+		if len(parts) != 4 || parts[2] != "vm" {
+			continue
+		}
+		var dst *uint64
+		scale := pageSize
+		switch parts[3] {
+		case "pgswapin":
+			dst = &ret.Sin
+		case "pgswapout":
+			dst = &ret.Sout
+		case "pgpgin":
+			dst = &ret.PgIn
+		case "pgpgout":
+			dst = &ret.PgOut
+		case "as_fault":
+			dst, scale = &ret.PgFault, 1
+		case "maj_fault":
+			dst, scale = &ret.PgMajFault, 1
+		default:
+			continue
+		}
+		v, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		*dst += v * scale
+		found = true
+	}
+	if !found {
+		return nil, errors.New("no vm kstats found")
+	}
+	return ret, nil
+}
+
+// sunosSwapTotals adds up swap(8) -l devices.
+func sunosSwapTotals(devices []*SwapDevice) (total, free uint64) {
+	for _, d := range devices {
+		total += d.UsedBytes + d.FreeBytes
+		free += d.FreeBytes
+	}
+	return total, free
+}
+
+// sunosNoSwapDevices reports whether `swap -l` said that no swap device exists.
+func sunosNoSwapDevices(out string) bool {
+	return strings.HasPrefix(strings.TrimSpace(out), "No swap devices configured")
+}
+
+// The blockSize as reported by `swap -l`. See https://docs.oracle.com/cd/E23824_01/html/821-1459/fsswap-52195.html
+const blockSize = 512
+
+// swap -l column indexes
+const (
+	swapNameCol = 0
+	// devCol = 1
+	// swaploCol = 2
+	swapTotalBlocksCol = 3
+	swapFreeBlocksCol  = 4
+)
+
+func parseSwapsCommandOutput(output string) ([]*SwapDevice, error) {
+	// strings.Split always returns at least one line; empty output fails the header check.
+	lines := strings.Split(output, "\n")
+
+	// Check header headerFields are as expected.
+	headerFields := strings.Fields(lines[0])
+	if len(headerFields) < swapFreeBlocksCol {
+		return nil, fmt.Errorf("couldn't parse %q: too few fields in header %q", swapCommand, lines[0])
+	}
+	if headerFields[swapNameCol] != "swapfile" {
+		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[swapNameCol], "swapfile")
+	}
+	if headerFields[swapTotalBlocksCol] != "blocks" {
+		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[swapTotalBlocksCol], "blocks")
+	}
+	if headerFields[swapFreeBlocksCol] != "free" {
+		return nil, fmt.Errorf("couldn't parse %q: expected %q to be %q", swapCommand, headerFields[swapFreeBlocksCol], "free")
+	}
+
+	var swapDevices []*SwapDevice
+	for _, line := range lines[1:] {
+		if line == "" {
+			continue // the terminal line is typically empty
+		}
+		fields := strings.Fields(line)
+		if len(fields) < swapFreeBlocksCol {
+			return nil, fmt.Errorf("couldn't parse %q: too few fields", swapCommand)
+		}
+
+		totalBlocks, err := strconv.ParseUint(fields[swapTotalBlocksCol], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("couldn't parse 'Size' column in %q: %w", swapCommand, err)
+		}
+
+		freeBlocks, err := strconv.ParseUint(fields[swapFreeBlocksCol], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("couldn't parse 'Used' column in %q: %w", swapCommand, err)
+		}
+
+		swapDevices = append(swapDevices, &SwapDevice{
+			Name:      fields[swapNameCol],
+			UsedBytes: (totalBlocks - freeBlocks) * blockSize,
+			FreeBytes: freeBlocks * blockSize,
+		})
+	}
+
+	return swapDevices, nil
+}

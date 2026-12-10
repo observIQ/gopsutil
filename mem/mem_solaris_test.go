@@ -44,3 +44,17 @@ func TestParseSwapsCommandOutput_Empty(t *testing.T) {
 	_, err := parseSwapsCommandOutput("")
 	assert.Error(t, err)
 }
+
+// VirtualMemory reports the swap(8) -l device totals, as SwapMemory does.
+func TestVirtualMemorySwapTotals(t *testing.T) {
+	v, err := VirtualMemory()
+	require.NoError(t, err)
+	devices, err := SwapDevices()
+	require.NoError(t, err)
+	total, _ := sunosSwapTotals(devices)
+	assert.Equal(t, total, v.SwapTotal)
+	assert.LessOrEqual(t, v.SwapFree, v.SwapTotal)
+	if total > 0 {
+		assert.Positive(t, v.SwapFree)
+	}
+}
