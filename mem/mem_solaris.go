@@ -5,58 +5,32 @@ package mem
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
-	"strconv"
-	"strings"
 
 	"github.com/tklauser/go-sysconf"
 )
 
-// VirtualMemory for Solaris is a minimal implementation which only returns
-// what Nomad needs. It does take into account global vs zone, however.
+// VirtualMemory on illumos and Solaris reports the memory of the zone it runs in: the
+// global zone's physical memory, or a non-global zone's memory cap (physical memory when
+// uncapped), with what is available there and the swap totals.
 func VirtualMemory() (*VirtualMemoryStat, error) {
 	return VirtualMemoryWithContext(context.Background())
 }
 
 func VirtualMemoryWithContext(ctx context.Context) (*VirtualMemoryStat, error) {
-	result := &VirtualMemoryStat{}
+	return sunosMemorySource().virtualMemory(ctx)
+}
 
-	zoneName, err := zoneName(ctx)
-	if err != nil {
-		return nil, err
+// sunosMemorySource reads memory figures from this system's commands and sysconf(3C).
+func sunosMemorySource() sunosMemory {
+	return sunosMemory{
+		run:         invoke.CommandWithContext,
+		swapPath:    sunosSwapPath(exec.LookPath),
+		pageSize:    uint64(os.Getpagesize()),
+		physPages:   func() (int64, error) { return sysconf.Sysconf(sysconf.SC_PHYS_PAGES) },
+		avPhysPages: func() (int64, error) { return sysconf.Sysconf(sysconf.SC_AVPHYS_PAGES) },
 	}
-
-	if zoneName == "global" {
-		capacity, err := globalZoneMemoryCapacity(ctx)
-		if err != nil {
-			return nil, err
-		}
-		result.Total = capacity
-		freemem, err := globalZoneFreeMemory(ctx)
-		if err != nil {
-			return nil, err
-		}
-		result.Available = freemem
-		result.Free = freemem
-		result.Used = result.Total - result.Free
-	} else {
-		capacity, err := nonGlobalZoneMemoryCapacity(ctx)
-		if err != nil {
-			return nil, err
-		}
-		result.Total = capacity
-	}
-
-	// Swap is best effort: without it the memory figures above are still right.
-	if devices, err := SwapDevicesWithContext(ctx); err == nil {
-		result.SwapTotal, result.SwapFree = sunosSwapTotals(devices)
-	}
-
-	return result, nil
 }
 
 func SwapMemory() (*SwapMemoryStat, error) {
@@ -67,76 +41,6 @@ func SwapMemory() (*SwapMemoryStat, error) {
 // counters from the per-CPU vm kstats.
 func SwapMemoryWithContext(ctx context.Context) (*SwapMemoryStat, error) {
 	return sunosSwapMemory(ctx, invoke.CommandWithContext, sunosSwapPath(exec.LookPath), uint64(os.Getpagesize()))
-}
-
-func zoneName(ctx context.Context) (string, error) {
-	out, err := invoke.CommandWithContext(ctx, "zonename")
-	if err != nil {
-		return "", err
-	}
-
-	return strings.TrimSpace(string(out)), nil
-}
-
-var globalZoneMemoryCapacityMatch = regexp.MustCompile(`[Mm]emory size: (\d+) Megabytes`)
-
-func globalZoneMemoryCapacity(ctx context.Context) (uint64, error) {
-	out, err := invoke.CommandWithContext(ctx, "prtconf")
-	if err != nil {
-		return 0, err
-	}
-
-	match := globalZoneMemoryCapacityMatch.FindAllStringSubmatch(string(out), -1)
-	if len(match) != 1 {
-		return 0, errors.New("memory size not contained in output of prtconf")
-	}
-
-	totalMB, err := strconv.ParseUint(match[0][1], 10, 64)
-	if err != nil {
-		return 0, err
-	}
-
-	return totalMB * 1024 * 1024, nil
-}
-
-func globalZoneFreeMemory(ctx context.Context) (uint64, error) {
-	output, err := invoke.CommandWithContext(ctx, "pagesize")
-	if err != nil {
-		return 0, err
-	}
-
-	pagesize, err := strconv.ParseUint(strings.TrimSpace(string(output)), 10, 64)
-	if err != nil {
-		return 0, err
-	}
-
-	free, err := sysconf.Sysconf(sysconf.SC_AVPHYS_PAGES)
-	if err != nil {
-		return 0, err
-	}
-
-	return uint64(free) * pagesize, nil
-}
-
-var kstatMatch = regexp.MustCompile(`(\S+)\s+(\S*)`)
-
-func nonGlobalZoneMemoryCapacity(ctx context.Context) (uint64, error) {
-	out, err := invoke.CommandWithContext(ctx, "kstat", "-p", "-c", "zone_memory_cap", "memory_cap:*:*:physcap")
-	if err != nil {
-		return 0, err
-	}
-
-	kstats := kstatMatch.FindAllStringSubmatch(string(out), -1)
-	if len(kstats) != 1 {
-		return 0, fmt.Errorf("expected 1 kstat, found %d", len(kstats))
-	}
-
-	memSizeBytes, err := strconv.ParseUint(kstats[0][2], 10, 64)
-	if err != nil {
-		return 0, err
-	}
-
-	return memSizeBytes, nil
 }
 
 func SwapDevices() ([]*SwapDevice, error) {
