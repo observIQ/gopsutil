@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -52,12 +53,29 @@ func ProcessesWithContext(ctx context.Context) ([]*Process, error) {
 	return out, nil
 }
 
-func (*Process) PpidWithContext(_ context.Context) (int32, error) {
-	return 0, common.ErrNotImplementedError
+func (p *Process) PpidWithContext(ctx context.Context) (int32, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return ps.ppid, nil
 }
 
-func (*Process) NameWithContext(_ context.Context) (string, error) {
-	return "", common.ErrNotImplementedError
+// NameWithContext returns pr_fname, the first PRFNSZ-1 bytes of the executable's name, or the
+// executable's full base name when pr_fname is cut short and the path is readable.
+func (p *Process) NameWithContext(ctx context.Context) (string, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(ps.fname) == prfnsz-1 {
+		if exe, err := p.ExeWithContext(ctx); err == nil {
+			if base := filepath.Base(exe); strings.HasPrefix(base, ps.fname) {
+				return base, nil
+			}
+		}
+	}
+	return ps.fname, nil
 }
 
 func (*Process) TgidWithContext(_ context.Context) (int32, error) {
@@ -73,35 +91,63 @@ func (p *Process) ExeWithContext(ctx context.Context) (string, error) {
 }
 
 func (p *Process) CmdlineWithContext(ctx context.Context) (string, error) {
-	return p.fillFromCmdlineWithContext(ctx)
+	cmdline, err := p.fillFromCmdlineWithContext(ctx)
+	if os.IsNotExist(err) {
+		// No /proc/<pid>/cmdline: fall back to pr_psargs, the first PRARGSZ-1 bytes.
+		ps, perr := p.readPsinfo(ctx)
+		if perr != nil {
+			return "", perr
+		}
+		return ps.psargs, nil
+	}
+	return cmdline, err
 }
 
 func (p *Process) CmdlineSliceWithContext(ctx context.Context) ([]string, error) {
 	return p.fillSliceFromCmdlineWithContext(ctx)
 }
 
-func (*Process) createTimeWithContext(_ context.Context) (int64, error) {
-	return 0, common.ErrNotImplementedError
+func (p *Process) createTimeWithContext(ctx context.Context) (int64, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return ps.createTimeMs(), nil
 }
 
 func (p *Process) CwdWithContext(ctx context.Context) (string, error) {
 	return p.fillFromPathCwdWithContext(ctx)
 }
 
-func (*Process) StatusWithContext(_ context.Context) ([]string, error) {
-	return []string{""}, common.ErrNotImplementedError
+func (p *Process) StatusWithContext(ctx context.Context) ([]string, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return []string{""}, err
+	}
+	return []string{sunosStatus(ps.sname)}, nil
 }
 
 func (*Process) ForegroundWithContext(_ context.Context) (bool, error) {
 	return false, common.ErrNotImplementedError
 }
 
-func (*Process) UidsWithContext(_ context.Context) ([]uint32, error) {
-	return nil, common.ErrNotImplementedError
+// UidsWithContext returns the real and effective user IDs. The saved ID is in
+// /proc/<pid>/cred, which only the owner can read.
+func (p *Process) UidsWithContext(ctx context.Context) ([]uint32, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return []uint32{ps.uid, ps.euid}, nil
 }
 
-func (*Process) GidsWithContext(_ context.Context) ([]uint32, error) {
-	return nil, common.ErrNotImplementedError
+// GidsWithContext returns the real and effective group IDs.
+func (p *Process) GidsWithContext(ctx context.Context) ([]uint32, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return []uint32{ps.gid, ps.egid}, nil
 }
 
 func (*Process) GroupsWithContext(_ context.Context) ([]uint32, error) {
@@ -128,12 +174,22 @@ func (*Process) RlimitUsageWithContext(_ context.Context, _ bool) ([]RlimitStat,
 	return nil, common.ErrNotImplementedError
 }
 
-func (*Process) IOCountersWithContext(_ context.Context) (*IOCountersStat, error) {
-	return nil, common.ErrNotImplementedError
+// IOCountersWithContext returns the block input and output operations. prusage_t counts no
+// bytes per direction (pr_ioch is reads and writes together), so the byte counts stay 0.
+func (p *Process) IOCountersWithContext(ctx context.Context) (*IOCountersStat, error) {
+	u, err := p.readUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &IOCountersStat{ReadCount: u.inblk, WriteCount: u.oublk}, nil
 }
 
-func (*Process) NumCtxSwitchesWithContext(_ context.Context) (*NumCtxSwitchesStat, error) {
-	return nil, common.ErrNotImplementedError
+func (p *Process) NumCtxSwitchesWithContext(ctx context.Context) (*NumCtxSwitchesStat, error) {
+	u, err := p.readUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &NumCtxSwitchesStat{Voluntary: int64(u.vctx), Involuntary: int64(u.ictx)}, nil
 }
 
 func (p *Process) NumFDsWithContext(ctx context.Context) (int32, error) {
@@ -141,24 +197,36 @@ func (p *Process) NumFDsWithContext(ctx context.Context) (int32, error) {
 	return int32(len(fnames)), err
 }
 
-func (*Process) NumThreadsWithContext(_ context.Context) (int32, error) {
-	return 0, common.ErrNotImplementedError
+func (p *Process) NumThreadsWithContext(ctx context.Context) (int32, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return ps.nlwp, nil
 }
 
 func (*Process) ThreadsWithContext(_ context.Context) (map[int32]*cpu.TimesStat, error) {
 	return nil, common.ErrNotImplementedError
 }
 
-func (*Process) TimesWithContext(_ context.Context) (*cpu.TimesStat, error) {
-	return nil, common.ErrNotImplementedError
+func (p *Process) TimesWithContext(ctx context.Context) (*cpu.TimesStat, error) {
+	u, err := p.readUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &cpu.TimesStat{CPU: "cpu", User: u.utime, System: u.stime}, nil
 }
 
 func (*Process) CPUAffinityWithContext(_ context.Context) ([]int32, error) {
 	return nil, common.ErrNotImplementedError
 }
 
-func (*Process) MemoryInfoWithContext(_ context.Context) (*MemoryInfoStat, error) {
-	return nil, common.ErrNotImplementedError
+func (p *Process) MemoryInfoWithContext(ctx context.Context) (*MemoryInfoStat, error) {
+	ps, err := p.readPsinfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &MemoryInfoStat{RSS: ps.rssKB * 1024, VMS: ps.sizeKB * 1024}, nil
 }
 
 func (*Process) MemoryInfoExWithContext(_ context.Context) (*MemoryInfoExStat, error) {
@@ -169,8 +237,12 @@ func (*Process) SignalsPendingWithContext(_ context.Context) (SignalInfoStat, er
 	return SignalInfoStat{}, common.ErrNotImplementedError
 }
 
-func (*Process) PageFaultsWithContext(_ context.Context) (*PageFaultsStat, error) {
-	return nil, common.ErrNotImplementedError
+func (p *Process) PageFaultsWithContext(ctx context.Context) (*PageFaultsStat, error) {
+	u, err := p.readUsage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &PageFaultsStat{MinorFaults: u.minf, MajorFaults: u.majf}, nil
 }
 
 func (*Process) ChildrenWithContext(_ context.Context) ([]*Process, error) {
@@ -200,6 +272,24 @@ func (*Process) EnvironWithContext(_ context.Context) ([]string, error) {
 /**
 ** Internal functions
 **/
+
+// readPsinfo reads /proc/<pid>/psinfo, which every user can read.
+func (p *Process) readPsinfo(ctx context.Context) (sunosPsinfo, error) {
+	b, err := os.ReadFile(common.HostProcWithContext(ctx, strconv.Itoa(int(p.Pid)), "psinfo"))
+	if err != nil {
+		return sunosPsinfo{}, err
+	}
+	return parseSunosPsinfo(b)
+}
+
+// readUsage reads /proc/<pid>/usage, which every user can read.
+func (p *Process) readUsage(ctx context.Context) (sunosUsage, error) {
+	b, err := os.ReadFile(common.HostProcWithContext(ctx, strconv.Itoa(int(p.Pid)), "usage"))
+	if err != nil {
+		return sunosUsage{}, err
+	}
+	return parseSunosUsage(b)
+}
 
 func (p *Process) fillFromfdListWithContext(ctx context.Context) (string, []string, error) {
 	pid := p.Pid

@@ -9,6 +9,8 @@ import (
 	"context"
 	"strconv"
 	"strings"
+
+	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
 func Avg() (*AvgStat, error) {
@@ -57,19 +59,21 @@ func Misc() (*MiscStat, error) {
 	return MiscWithContext(context.Background())
 }
 
+// MiscWithContext counts the processes in /proc and those on a CPU or runnable, and reports the
+// processes created since boot from the per-CPU fork kstats. ProcsBlocked stays 0: the kernel has
+// no per-process uninterruptible wait state.
 func MiscWithContext(ctx context.Context) (*MiscStat, error) {
-	out, err := invoke.CommandWithContext(ctx, "ps", "-efo", "s")
+	total, running, err := sunosProcCounts(common.HostProcWithContext(ctx))
 	if err != nil {
 		return nil, err
 	}
-	lines := strings.Split(string(out), "\n")
-
-	ret := MiscStat{}
-	for _, l := range lines {
-		if l == "O" {
-			ret.ProcsRunning++
-		}
+	out, err := invoke.CommandWithContext(ctx, "kstat", "-p", "cpu::sys:sysfork", "cpu::sys:sysvfork")
+	if err != nil {
+		return nil, err
 	}
-
-	return &ret, nil
+	created, err := parseSunosForks(out)
+	if err != nil {
+		return nil, err
+	}
+	return &MiscStat{ProcsTotal: total, ProcsRunning: running, ProcsCreated: created}, nil
 }
