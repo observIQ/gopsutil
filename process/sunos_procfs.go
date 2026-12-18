@@ -7,10 +7,12 @@ import (
 	"fmt"
 )
 
-// The 64-bit layouts of psinfo_t and prusage_t from sys/procfs.h, the same on illumos and Oracle
-// Solaris (a committed interface). procfs answers in the reader's data model, and Go builds only
-// amd64 for both, so these are the only layouts this package reads. Offsets checked with offsetof
-// on OmniOS r151060.
+// The 64-bit layouts of psinfo_t and prusage_t from sys/procfs.h. procfs answers in the reader's
+// data model, and Go builds only amd64 for illumos and Solaris, so these are the only layouts this
+// package reads. Offsets checked with offsetof on OmniOS r151060, and against ps on Oracle Solaris
+// 11.4 GA. The fields read here sit at the same offsets on both; Solaris's psinfo_t is 440 bytes
+// rather than 416 because its trailing lwpsinfo_t (pr_lwp) is longer, so only the minimum size
+// is checked.
 const (
 	sunosPsinfoSize = 416
 	sunosUsageSize  = 504
