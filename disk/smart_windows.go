@@ -5,6 +5,7 @@ package disk
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strconv"
@@ -16,10 +17,6 @@ import (
 )
 
 const (
-	winIOCTLStorageQueryProperty = 0x002D1400
-	winIOCTLATAPassThrough       = 0x0004D02C
-	winIOCTLSCSIPassThrough      = 0x0004D004
-
 	winMaxPhysicalDrives = 64
 	winDescriptorSize    = 1024
 )
@@ -44,7 +41,21 @@ func winErr(err error) error {
 	return err
 }
 
-func winIoctl(h windows.Handle, code uint32, in, out []byte) (uint32, error) {
+// winIoctlFunc is DeviceIoControl on byte buffers. Each transport holds
+// one so that tests can stand in for the storage driver; nil means the
+// real call.
+type winIoctlFunc func(h windows.Handle, code uint32, in, out []byte) (uint32, error)
+
+// do runs the IOCTL and maps its error with winErr.
+func (f winIoctlFunc) do(h windows.Handle, code uint32, in, out []byte) (uint32, error) {
+	if f == nil {
+		f = winDeviceIoControl
+	}
+	n, err := f(h, code, in, out)
+	return n, winErr(err)
+}
+
+func winDeviceIoControl(h windows.Handle, code uint32, in, out []byte) (uint32, error) {
 	var inp, outp *byte
 	if len(in) > 0 {
 		inp = &in[0]
@@ -54,7 +65,7 @@ func winIoctl(h windows.Handle, code uint32, in, out []byte) (uint32, error) {
 	}
 	var n uint32
 	err := windows.DeviceIoControl(h, code, inp, uint32(len(in)), outp, uint32(len(out)), &n, nil)
-	return n, winErr(err)
+	return n, err
 }
 
 func winTimeoutSec(d time.Duration) uint32 {
@@ -69,6 +80,7 @@ func winTimeoutSec(d time.Duration) uint32 {
 type winATA struct {
 	h       windows.Handle
 	timeout time.Duration
+	ioctl   winIoctlFunc
 }
 
 func (d winATA) execATA(_ context.Context, cmd ataCommand, data []byte) (ataRegisters, error) {
@@ -76,7 +88,7 @@ func (d winATA) execATA(_ context.Context, cmd ataCommand, data []byte) (ataRegi
 		return ataRegisters{}, err
 	}
 	b := winEncodeATAPassThroughEx(cmd, len(data), winTimeoutSec(d.timeout), winPtrSize)
-	if _, err := winIoctl(d.h, winIOCTLATAPassThrough, b, b); err != nil {
+	if _, err := d.ioctl.do(d.h, winIOCTLATAPassThrough, b, b); err != nil {
 		return ataRegisters{}, err
 	}
 	regs, err := winDecodeATAPassThroughEx(b, winPtrSize)
@@ -98,6 +110,7 @@ func (d winATA) execATA(_ context.Context, cmd ataCommand, data []byte) (ataRegi
 type winSCSI struct {
 	h       windows.Handle
 	timeout time.Duration
+	ioctl   winIoctlFunc
 }
 
 func (d winSCSI) execSCSI(_ context.Context, cdb, data []byte) (scsiResult, error) {
@@ -105,7 +118,7 @@ func (d winSCSI) execSCSI(_ context.Context, cdb, data []byte) (scsiResult, erro
 		return scsiResult{}, err
 	}
 	b := winEncodeSCSIPassThrough(cdb, len(data), winTimeoutSec(d.timeout), winPtrSize)
-	if _, err := winIoctl(d.h, winIOCTLSCSIPassThrough, b, b); err != nil {
+	if _, err := d.ioctl.do(d.h, winIOCTLSCSIPassThrough, b, b); err != nil {
 		return scsiResult{}, err
 	}
 	res, payload, err := winDecodeSCSIPassThrough(b, winPtrSize)
@@ -119,7 +132,10 @@ func (d winSCSI) execSCSI(_ context.Context, cdb, data []byte) (scsiResult, erro
 // winNVMe reads NVMe data through the in-box driver's protocol-specific
 // storage query, which is the supported way to reach Identify and Get Log
 // Page on StorNVMe. The driver builds the admin command itself.
-type winNVMe struct{ h windows.Handle }
+type winNVMe struct {
+	h     windows.Handle
+	ioctl winIoctlFunc
+}
 
 func (d winNVMe) execNVMeAdmin(_ context.Context, cmd nvmeAdminCommand, data []byte) error {
 	dataType, value, err := winNVMeRequest(cmd)
@@ -129,7 +145,7 @@ func (d winNVMe) execNVMeAdmin(_ context.Context, cmd nvmeAdminCommand, data []b
 	var lastErr error
 	for _, prop := range []uint32{winStorageAdapterProtocolSpecificProperty, winStorageDeviceProtocolSpecificProperty} {
 		b := winEncodeProtocolQuery(prop, winProtocolTypeNVMe, dataType, value, len(data))
-		if _, err := winIoctl(d.h, winIOCTLStorageQueryProperty, b, b); err != nil {
+		if _, err := d.ioctl.do(d.h, winIOCTLStorageQueryProperty, b, b); err != nil {
 			lastErr = err
 			continue
 		}
@@ -144,11 +160,13 @@ func (d winNVMe) execNVMeAdmin(_ context.Context, cmd nvmeAdminCommand, data []b
 	return lastErr
 }
 
-func winQueryProperty(h windows.Handle, propertyID uint32, size int) ([]byte, error) {
+// winQueryProperty runs a standard IOCTL_STORAGE_QUERY_PROPERTY and
+// returns the bytes the driver wrote.
+func winQueryProperty(h windows.Handle, ioctl winIoctlFunc, propertyID uint32, size int) ([]byte, error) {
 	in := make([]byte, 12) // STORAGE_PROPERTY_QUERY: PropertyId, QueryType, AdditionalParameters
-	in[0] = byte(propertyID)
+	binary.LittleEndian.PutUint32(in, propertyID)
 	out := make([]byte, size)
-	n, err := winIoctl(h, winIOCTLStorageQueryProperty, in, out)
+	n, err := ioctl.do(h, winIOCTLStorageQueryProperty, in, out)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +210,11 @@ func (d winDrive) descriptor() (winDeviceDescriptor, error) {
 		return winDeviceDescriptor{}, err
 	}
 	defer windows.CloseHandle(h)
-	b, err := winQueryProperty(h, winStorageDeviceProperty, winDescriptorSize)
+	return winQueryDescriptor(h, nil)
+}
+
+func winQueryDescriptor(h windows.Handle, ioctl winIoctlFunc) (winDeviceDescriptor, error) {
+	b, err := winQueryProperty(h, ioctl, winStorageDeviceProperty, winDescriptorSize)
 	if err != nil {
 		return winDeviceDescriptor{}, err
 	}
@@ -207,25 +229,31 @@ func (d winDrive) read(ctx context.Context, opts smartOptions) (SMARTRawStat, er
 	if err != nil {
 		return SMARTRawStat{}, err
 	}
-	switch desc.busType {
-	case winBusTypeVirtual, winBusTypeFileBackedVirtual, winBusTypeSpaces:
-		return SMARTRawStat{}, fmt.Errorf("virtual disk (bus type %d): %w", desc.busType, ErrSMARTNotSupported)
+	if err := winBusSupported(desc.busType); err != nil {
+		return SMARTRawStat{}, err
 	}
 	h, err := winOpen(d.path, windows.GENERIC_READ|windows.GENERIC_WRITE)
 	if err != nil {
 		return SMARTRawStat{}, err
 	}
 	defer windows.CloseHandle(h)
-	switch desc.busType {
+	return winReadBus(ctx, desc.busType, h, nil, opts)
+}
+
+// winReadBus picks the transport from the bus type: the NVMe storage
+// query for NVMe, ATA pass-through for ATA and SATA (then SCSI when the
+// driver has no ATA pass-through), SCSI pass-through for the rest.
+func winReadBus(ctx context.Context, busType uint32, h windows.Handle, ioctl winIoctlFunc, opts smartOptions) (SMARTRawStat, error) {
+	switch busType {
 	case winBusTypeNVMe:
-		return readNVMe(ctx, winNVMe{h: h}, opts)
+		return readNVMe(ctx, winNVMe{h: h, ioctl: ioctl}, opts)
 	case winBusTypeATA, winBusTypeSATA:
-		r, err := readATA(ctx, winATA{h: h, timeout: opts.timeout}, opts)
+		r, err := readATA(ctx, winATA{h: h, timeout: opts.timeout, ioctl: ioctl}, opts)
 		if err == nil || !errors.Is(err, ErrSMARTNotSupported) {
 			return r, err
 		}
 	}
-	return readSCSIDevice(ctx, winSCSI{h: h, timeout: opts.timeout}, opts)
+	return readSCSIDevice(ctx, winSCSI{h: h, timeout: opts.timeout, ioctl: ioctl}, opts)
 }
 
 // sensor reads StorageDeviceTemperatureProperty, which needs no
@@ -236,7 +264,13 @@ func (d winDrive) sensor(_ context.Context, _ smartOptions) (SMARTRawStat, error
 		return SMARTRawStat{}, err
 	}
 	defer windows.CloseHandle(h)
-	b, err := winQueryProperty(h, winStorageDeviceTemperatureProperty, winDescriptorSize)
+	return winReadSensor(h, nil)
+}
+
+// winReadSensor reads the device temperature and, for the model and
+// serial, the device descriptor, both on the one unprivileged handle.
+func winReadSensor(h windows.Handle, ioctl winIoctlFunc) (SMARTRawStat, error) {
+	b, err := winQueryProperty(h, ioctl, winStorageDeviceTemperatureProperty, winDescriptorSize)
 	if err != nil {
 		return SMARTRawStat{}, err
 	}
@@ -248,7 +282,7 @@ func (d winDrive) sensor(_ context.Context, _ smartOptions) (SMARTRawStat, error
 		Protocol: SMARTProtocolSensor,
 		Sensor:   SMARTSensorReading{Source: "StorageDeviceTemperatureProperty", TemperatureCelsius: t},
 	}
-	if desc, err := d.descriptor(); err == nil {
+	if desc, err := winQueryDescriptor(h, ioctl); err == nil {
 		r.Model = strings.TrimSpace(desc.vendor + " " + desc.product)
 		r.SerialNumber = desc.serial
 		r.FirmwareRevision = desc.revision

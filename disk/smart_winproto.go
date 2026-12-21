@@ -15,6 +15,13 @@ import (
 // size of ULONG_PTR: 8 on 64-bit Windows, 4 on 32-bit.
 
 const (
+	// IOCTL codes from ntddscsi.h and winioctl.h, as CTL_CODE(DeviceType,
+	// Function, Method, Access) = DeviceType<<16 | Access<<14 |
+	// Function<<2 | Method.
+	winIOCTLStorageQueryProperty = 0x002D1400 // IOCTL_STORAGE_BASE 2Dh, 0500h, METHOD_BUFFERED, FILE_ANY_ACCESS
+	winIOCTLATAPassThrough       = 0x0004D02C // IOCTL_SCSI_BASE 04h, 040Bh, METHOD_BUFFERED, FILE_READ_ACCESS|FILE_WRITE_ACCESS
+	winIOCTLSCSIPassThrough      = 0x0004D004 // IOCTL_SCSI_BASE 04h, 0401h, METHOD_BUFFERED, FILE_READ_ACCESS|FILE_WRITE_ACCESS
+
 	winSenseLen = 32
 
 	winStorageDeviceProperty                  = 0
@@ -49,6 +56,16 @@ const (
 	winBusTypeSpaces            = 0x10
 	winBusTypeNVMe              = 0x11
 )
+
+// winBusSupported refuses the bus types that are never a physical device
+// with SMART: virtual disks, file-backed virtual disks and Storage Spaces.
+func winBusSupported(busType uint32) error {
+	switch busType {
+	case winBusTypeVirtual, winBusTypeFileBackedVirtual, winBusTypeSpaces:
+		return fmt.Errorf("virtual disk (bus type %d): %w", busType, ErrSMARTNotSupported)
+	}
+	return nil
+}
 
 type winDeviceDescriptor struct {
 	vendor, product, revision, serial string
@@ -198,7 +215,9 @@ func winDecodeProtocolReply(b []byte, want int) ([]byte, error) {
 	if n < want {
 		return nil, fmt.Errorf("protocol data descriptor: %d bytes returned, want %d", n, want)
 	}
-	if off < 0 || off+want > len(p) {
+	// off > len(p)-want, not off+want > len(p): on 32-bit Windows a
+	// hostile offset near 2^31 would overflow the sum.
+	if off < 0 || off > len(p)-want {
 		return nil, errors.New("protocol data descriptor: data offset beyond buffer")
 	}
 	return p[off : off+want], nil
