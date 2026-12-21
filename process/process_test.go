@@ -694,6 +694,9 @@ func TestIsRunning(t *testing.T) {
 
 // #nosec G204
 func TestEnviron(t *testing.T) {
+	if runtime.GOOS == "freebsd" {
+		t.Skip("TestEnvironOfChild covers this and handles a FreeBSD kernel bug")
+	}
 	tmpdir, err := os.MkdirTemp("", "")
 	require.NoErrorf(t, err, "unable to create temp dir %v", err)
 	defer os.RemoveAll(tmpdir) // clean up
