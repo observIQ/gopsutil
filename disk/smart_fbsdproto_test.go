@@ -34,6 +34,55 @@ func TestFreeBSDLayouts(t *testing.T) {
 	assert.Equal(t, 408, fbsdLayoutARM.csioCDBIO)
 	assert.Equal(t, 132, fbsdLayoutARM.ataioCmd)
 	assert.Equal(t, 128, fbsdLayoutARM.cgdlPeriphName)
+	assert.Equal(t, fbsdSSDFullSize, fbsdLayoutAMD64.senseSize)
+	assert.Equal(t, fbsdSSDFullSize, fbsdLayout386.senseSize)
+	assert.Equal(t, fbsdSSDFullSize, fbsdLayoutARM.senseSize)
+
+	// DragonFly 6.4 amd64, printed from bus/cam/cam_ccb.h. It has no
+	// XPT_ATA_IO, and its scsi_sense_data is 32 bytes.
+	d := fbsdLayoutDragonFly
+	assert.Equal(t, 720, d.ccbSize)
+	assert.Equal(t, uint64(3268416770), d.camIOCommand)
+	assert.Equal(t, uint64(3268416771), d.camGetPassthru)
+	assert.Equal(t, []int{80, 84, 108, 64, 144}, []int{d.funcCode, d.status, d.flags, d.retryCount, d.timeout})
+	assert.Equal(t, []int{224, 232, 236, 268, 269, 272, 273, 280, 306},
+		[]int{d.csioDataPtr, d.csioDxferLen, d.csioSenseData, d.csioSenseLen, d.csioCDBLen, d.csioSCSIStatus, d.csioSenseResid, d.csioCDBIO, d.csioTagAction})
+	assert.Equal(t, []int{208, 224}, []int{d.cgdlPeriphName, d.cgdlUnitNumber})
+	assert.Equal(t, 32, d.senseSize)
+}
+
+func TestDragonFlySCSIIO(t *testing.T) {
+	l := fbsdLayoutDragonFly
+	b := l.encodeSCSIIO(scsiCDBLogSense(0x2F), 0x1000, 64, 100)
+	require.Len(t, b, 720)
+	assert.Equal(t, uint8(32), b[l.csioSenseLen])
+	binary.LittleEndian.PutUint32(b[l.status:], 0x0C|0x80)
+	b[l.csioSCSIStatus] = 2
+	b[l.csioSenseResid] = 14
+	_, res := l.decodeSCSIIO(b)
+	assert.Len(t, res.sense, 18)
+}
+
+// NVMEIOCGETLOG (DragonFly sys/dev/disk/nvme/nvme_ioctl.h): lid, a pad
+// byte, a 16-bit status code, ret_size and beg_offset, then a 4096-byte
+// data union.
+func TestDragonFlyGetLog(t *testing.T) {
+	assert.Equal(t, uint64(0xC0000000|4108<<16|'O'<<8), uint64(dflyNVMeIOCGetLog))
+	b, err := dflyEncodeGetLog(nvmeCmdGetHealthLog(), 512)
+	require.NoError(t, err)
+	require.Len(t, b, 4108)
+	assert.Equal(t, uint8(2), b[0])
+	assert.Equal(t, uint32(512), binary.LittleEndian.Uint32(b[4:]))
+	_, err = dflyEncodeGetLog(nvmeCmdIdentifyController(), 4096)
+	require.ErrorIs(t, err, ErrSMARTNotSupported, "the ioctl only reads log pages")
+
+	b[12], b[12+511] = 0xAA, 0xBB
+	data := make([]byte, 512)
+	require.NoError(t, dflyDecodeGetLog(b, data))
+	assert.Equal(t, byte(0xAA), data[0])
+	assert.Equal(t, byte(0xBB), data[511])
+	binary.LittleEndian.PutUint16(b[2:], 2) // invalid field
+	require.ErrorIs(t, dflyDecodeGetLog(b, data), ErrSMARTNotSupported)
 }
 
 func TestFreeBSDSCSIIO(t *testing.T) {
@@ -180,7 +229,7 @@ func TestFreeBSDNSID(t *testing.T) {
 }
 
 func TestFreeBSDDiskList(t *testing.T) {
-	got := fbsdDiskList("vtbd0 da1 ada0 nda0 md0 cd0 nvd1 da0 mmcsd0")
+	got := fbsdDiskList("vtbd0 da1 ada0 nda0 md0 cd0 nvd1 da0 mmcsd0 vn3 nvme2")
 	assert.Equal(t, []fbsdDisk{
 		{name: "ada0", kind: fbsdDiskATA},
 		{name: "da0", kind: fbsdDiskSCSI},
@@ -188,6 +237,7 @@ func TestFreeBSDDiskList(t *testing.T) {
 		{name: "mmcsd0", kind: fbsdDiskOther},
 		{name: "nda0", kind: fbsdDiskNVMe},
 		{name: "nvd1", kind: fbsdDiskNVMe},
+		{name: "nvme2", kind: fbsdDiskNVMe}, // DragonFly names NVMe disks nvmeN
 		{name: "vtbd0", kind: fbsdDiskOther},
 	}, got)
 	assert.Empty(t, fbsdDiskList(""))

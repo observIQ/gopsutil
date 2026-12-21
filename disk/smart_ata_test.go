@@ -305,6 +305,16 @@ func TestReadATA(t *testing.T) {
 		}, r.ATA.DeviceStatistics)
 		assert.Equal(t, uint8(0xE5), f.sent[1].Command, "power mode checked before any SMART command")
 	})
+	t.Run("devstats through SMART READ LOG when 48-bit commands fail", func(t *testing.T) {
+		f := newFakeATADrive()
+		f.extUnsupported = true
+		r, err := readATA(context.Background(), f, opts)
+		require.NoError(t, err)
+		assert.Equal(t, []ATADeviceStatistic{
+			{Page: 1, Offset: 16, Flags: 0xC0, Value: 777},
+			{Page: 5, Offset: 8, Flags: 0xC0, Value: 41},
+		}, r.ATA.DeviceStatistics)
+	})
 	t.Run("standby skipped", func(t *testing.T) {
 		f := newFakeATADrive()
 		f.powerMode = 0x00
