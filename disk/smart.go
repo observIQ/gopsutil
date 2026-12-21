@@ -90,11 +90,13 @@ type SMARTStat struct {
 	TemperatureCelsius int64  `json:"temperatureCelsius"`
 	PowerOnHours       uint64 `json:"powerOnHours"`
 	PowerCycles        uint64 `json:"powerCycles"`
-	// ReallocatedSectors is ATA attribute 5 or Device Statistics 03h.
+	// ReallocatedSectors is Device Statistics 03h, or the low 16 raw bits
+	// of ATA attribute 5, where counts above 65535 are truncated.
 	// SCSI grown defects are not included.
 	ReallocatedSectors uint64 `json:"reallocatedSectors"`
-	// PendingSectors is ATA attribute 197 or the Device Statistics
-	// reallocation candidates.
+	// PendingSectors is the Device Statistics reallocation candidates, or
+	// the low 16 raw bits of ATA attribute 197, where counts above 65535
+	// are truncated.
 	PendingSectors uint64 `json:"pendingSectors"`
 	// UncorrectableSectors is ATA attribute 198 (offline uncorrectable).
 	UncorrectableSectors uint64 `json:"uncorrectableSectors"`
@@ -182,6 +184,9 @@ type ATASMARTAttribute struct {
 	HasThreshold bool  `json:"hasThreshold"`
 	// Raw is the 48-bit raw value, little-endian, uninterpreted.
 	Raw uint64 `json:"raw"`
+	// Reserved is the last byte of the 12-byte entry, after the raw
+	// value. Some vendors use it as a seventh raw byte.
+	Reserved uint8 `json:"reserved"`
 }
 
 // IsPrefailure reports flags bit 0: a value at or below the threshold
@@ -217,9 +222,20 @@ type ATASMARTData struct {
 	SMARTEnabled   bool `json:"smartEnabled"`
 	// ReturnStatus is the SMART RETURN STATUS verdict, SMARTHealthUnknown
 	// when the command or its output registers were not available.
-	ReturnStatus      SMARTHealth         `json:"returnStatus"`
-	LogicalSectorSize uint32              `json:"logicalSectorSize"`
-	Attributes        []ATASMARTAttribute `json:"attributes"`
+	ReturnStatus      SMARTHealth `json:"returnStatus"`
+	LogicalSectorSize uint32      `json:"logicalSectorSize"`
+	// WWN is the World Wide Name from IDENTIFY DEVICE as 16 lowercase hex
+	// digits: the NAA digit 5, the manufacturer's 6-digit IEEE OUI, then
+	// the unique ID. It is "" when the device does not report a valid one.
+	WWN string `json:"wwn"`
+	// RotationRate is the nominal media rotation rate from IDENTIFY
+	// DEVICE word 217, as read: 0 not reported, 1 non-rotating media,
+	// 0401h-FFFEh revolutions per minute. Other values are reserved.
+	RotationRate uint16 `json:"rotationRate"`
+	// StructureVersion is bytes 0-1 of the SMART READ DATA sector, the
+	// version of the vendor's data layout.
+	StructureVersion uint16              `json:"structureVersion"`
+	Attributes       []ATASMARTAttribute `json:"attributes"`
 	// DeviceStatistics holds only the entries the device marks supported.
 	DeviceStatistics []ATADeviceStatistic `json:"deviceStatistics,omitempty"`
 }
@@ -235,6 +251,10 @@ type ATASMARTDecodedAttribute struct {
 	FailingNow bool   `json:"failingNow"`
 	// Decoded is the interpreted raw value, in Unit. Unit is "" when the
 	// raw value has no known interpretation, and Decoded is then 0.
+	//
+	// Unit "errors_in_window" (attributes 1, 7 and 195 of some Seagate hard
+	// drives) is a counter the drive resets after a fixed amount of
+	// traffic, not a lifetime total.
 	Decoded int64  `json:"decoded"`
 	Unit    string `json:"unit,omitempty"`
 }

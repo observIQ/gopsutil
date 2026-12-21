@@ -145,7 +145,7 @@ func TestDecodeSMARTATAFromAttributes(t *testing.T) {
 	assert.Equal(t, "celsius", byID[194].Unit)
 	assert.Equal(t, int64(36), byID[194].Decoded)
 	assert.Equal(t, "count", byID[5].Unit)
-	assert.Empty(t, byID[1].Unit, "read error rate is vendor encoded; not a Seagate model")
+	assert.Empty(t, byID[1].Unit, "read error rate is vendor encoded; not a Seagate drive")
 	assert.Empty(t, byID[188].Unit, "command timeout raw is vendor packed")
 	assert.True(t, byID[5].Prefailure)
 
@@ -161,15 +161,164 @@ func TestDecodeSMARTATAFromAttributes(t *testing.T) {
 		s := decodeSMART(ataRaw(t, []fxAttr{{id: 9, raw: 0x0001_0000_0010}}, nil, nil, SMARTHealthPassed))
 		assert.Equal(t, uint64(16), s.PowerOnHours)
 	})
-	t.Run("seagate read error rate", func(t *testing.T) {
-		r := ataRaw(t, []fxAttr{{id: 1, raw: 0x0003_0000_1000}, {id: 7, raw: 0x0000_0001_0000}}, nil, nil, SMARTHealthPassed)
-		r.Model = "ST4000DM004-2CV104"
-		s := decodeSMART(r)
-		assert.Equal(t, "errors", s.ATAAttributes[0].Unit)
-		assert.Equal(t, int64(3), s.ATAAttributes[0].Decoded)
-		assert.Equal(t, int64(0), s.ATAAttributes[1].Decoded)
-		assert.Equal(t, "errors", s.ATAAttributes[1].Unit)
+	t.Run("5 and 197 use low 16 bits", func(t *testing.T) {
+		s := decodeSMART(ataRaw(t, []fxAttr{{id: 5, raw: 0x0005_0005}, {id: 197, raw: 0x0005_0005}}, nil, nil, SMARTHealthPassed))
+		assert.Equal(t, uint64(5), s.ReallocatedSectors)
+		assert.Equal(t, uint64(5), s.PendingSectors)
+		for _, a := range s.ATAAttributes {
+			assert.Equal(t, int64(5), a.Decoded, "attribute %d", a.ID)
+			assert.Equal(t, "count", a.Unit, "attribute %d", a.ID)
+			assert.Equal(t, uint64(0x0005_0005), a.Raw, "attribute %d", a.ID)
+		}
 	})
+	t.Run("other counts keep low 32 bits", func(t *testing.T) {
+		attrs := []fxAttr{}
+		for _, id := range []uint8{4, 10, 12, 187, 196, 198, 199} {
+			attrs = append(attrs, fxAttr{id: id, raw: 0x0001_0005_0005})
+		}
+		s := decodeSMART(ataRaw(t, attrs, nil, nil, SMARTHealthPassed))
+		for _, a := range s.ATAAttributes {
+			assert.Equal(t, int64(0x0005_0005), a.Decoded, "attribute %d", a.ID)
+		}
+		assert.Equal(t, uint64(0x0005_0005), s.PowerCycles)
+		assert.Equal(t, uint64(0x0005_0005), s.ReportedUncorrectable)
+		assert.Equal(t, uint64(0x0005_0005), s.UncorrectableSectors)
+		assert.Equal(t, uint64(0x0005_0005), s.InterfaceCRCErrors)
+	})
+	t.Run("device statistics preferred for 5 and 197", func(t *testing.T) {
+		stats := []ATADeviceStatistic{
+			{Page: 3, Offset: 32, Flags: 0xC0, Value: 70000},
+			{Page: 3, Offset: 56, Flags: 0xC0, Value: 80000},
+		}
+		s := decodeSMART(ataRaw(t, []fxAttr{{id: 5, raw: 0x0005_0005}, {id: 197, raw: 0x0005_0005}}, nil, stats, SMARTHealthPassed))
+		assert.Equal(t, uint64(70000), s.ReallocatedSectors, "not truncated")
+		assert.Equal(t, uint64(80000), s.PendingSectors, "not truncated")
+	})
+}
+
+// fxSeagateHDD is a drive that passes every condition of the Seagate
+// error-rate decoding. It is a built fixture, not a capture of a drive.
+type fxSeagateHDD struct {
+	model        string
+	wwn          uint64
+	rotationRate uint16
+	version      uint16
+	attrs        []fxAttr
+}
+
+func newFxSeagateHDD() fxSeagateHDD {
+	return fxSeagateHDD{
+		model: "ST20000NM007D-3DJ103", wwn: 0x5000_C500_1234_5678, rotationRate: 7200, version: 0x000A,
+		attrs: []fxAttr{
+			{id: 1, raw: 0x0003_0000_1000, reserved: 0x02},
+			{id: 7, raw: 0x0004_0001_0000, reserved: 0xFF},
+			{id: 195, raw: 0x0005_0000_1000, reserved: 0x01},
+		},
+	}
+}
+
+// decode reads the drive through the ATA layer and decodes the result.
+func (f fxSeagateHDD) decode(t *testing.T) map[uint8]ATASMARTDecodedAttribute {
+	t.Helper()
+	d := &fakeATA{
+		identify: buildATAIdentify(fxIdentify{
+			model: f.model, smartSupported: true, smartEnabled: true, wwn: f.wwn, rotationRate: f.rotationRate,
+		}),
+		smartData:    withStructureVersion(buildATASMARTData(f.attrs), f.version),
+		returnStatus: fxRegsPassed,
+		powerMode:    0xFF,
+	}
+	r, err := readATA(context.Background(), d, smartOptions{})
+	require.NoError(t, err)
+	byID := map[uint8]ATASMARTDecodedAttribute{}
+	for _, a := range decodeSMART(r).ATAAttributes {
+		byID[a.ID] = a
+	}
+	require.Len(t, byID, len(f.attrs))
+	return byID
+}
+
+func TestDecodeSeagateErrorRates(t *testing.T) {
+	check := func(t *testing.T, f fxSeagateHDD, want map[uint8]int64) {
+		t.Helper()
+		got := f.decode(t)
+		for id, n := range want {
+			assert.Equal(t, "errors_in_window", got[id].Unit, "attribute %d", id)
+			assert.Equal(t, n, got[id].Decoded, "attribute %d", id)
+		}
+	}
+	t.Run("seagate read error rate", func(t *testing.T) {
+		f := newFxSeagateHDD()
+		f.attrs[0].reserved = 0
+		check(t, f, map[uint8]int64{1: 3})
+	})
+	t.Run("24-bit count uses the reserved byte", func(t *testing.T) {
+		check(t, newFxSeagateHDD(), map[uint8]int64{1: 0x02_0003})
+	})
+	t.Run("seek errors are 16 bits", func(t *testing.T) {
+		check(t, newFxSeagateHDD(), map[uint8]int64{7: 4})
+	})
+	t.Run("attribute 195", func(t *testing.T) {
+		check(t, newFxSeagateHDD(), map[uint8]int64{195: 0x01_0005})
+	})
+	t.Run("OEM model name", func(t *testing.T) {
+		f := newFxSeagateHDD()
+		f.model = "APPLE HDD ST1000DM003"
+		check(t, f, map[uint8]int64{1: 0x02_0003, 7: 4, 195: 0x01_0005})
+	})
+	t.Run("operation counts alone are zero errors", func(t *testing.T) {
+		// Attribute values users posted for an Exos X20 in smartmontools
+		// pull request 247, on a built drive.
+		f := newFxSeagateHDD()
+		f.attrs = []fxAttr{{id: 1, raw: 7438519}, {id: 7, raw: 78249616}}
+		check(t, f, map[uint8]int64{1: 0, 7: 0})
+	})
+	t.Run("every Seagate OUI", func(t *testing.T) {
+		for _, oui := range []uint64{0x000C50, 0x0011C6, 0x0014C3, 0x001862, 0x001D38, 0x002037, 0x0024B6, 0xB45253} {
+			f := newFxSeagateHDD()
+			f.wwn = 5<<60 | oui<<36 | 0x1_2345_6789
+			assert.Equal(t, "errors_in_window", f.decode(t)[1].Unit, "OUI %06X", oui)
+		}
+	})
+}
+
+// Each case breaks one condition of the gate and leaves the others met.
+func TestDecodeSeagateGateFailsClosed(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(f *fxSeagateHDD)
+	}{
+		{"no WWN", func(f *fxSeagateHDD) { f.wwn = 0 }},
+		{"WWN with NAA 6", func(f *fxSeagateHDD) { f.wwn = 0x6000_C500_1234_5678 }},
+		{"WWN of another vendor", func(f *fxSeagateHDD) { f.wwn = 0x5001_4EE0_1234_5678 }},
+		{"OUI 00-04-CF, layout not confirmed", func(f *fxSeagateHDD) { f.wwn = 0x5000_4CF0_1234_5678 }},
+		{"SSD named ST", func(f *fxSeagateHDD) { f.model, f.rotationRate = "ST500HM000", 1 }},
+		{"rotation rate not reported", func(f *fxSeagateHDD) { f.rotationRate = 0 }},
+		{"rotation rate reserved, low", func(f *fxSeagateHDD) { f.rotationRate = 0x0400 }},
+		{"rotation rate reserved, high", func(f *fxSeagateHDD) { f.rotationRate = 0xFFFF }},
+		{"structure version 000Bh", func(f *fxSeagateHDD) { f.version = 0x000B }},
+		{"structure version 0009h", func(f *fxSeagateHDD) { f.version = 0x0009 }},
+		{"structure version 0A00h", func(f *fxSeagateHDD) { f.version = 0x0A00 }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFxSeagateHDD()
+			tt.edit(&f)
+			for id, a := range f.decode(t) {
+				assert.Empty(t, a.Unit, "attribute %d", id)
+				assert.Zero(t, a.Decoded, "attribute %d", id)
+			}
+		})
+	}
+}
+
+func TestDecodeSeagateGateMalformedWWN(t *testing.T) {
+	for _, wwn := range []string{"", "5", "5000c5", "5000c50", "5000c5001234567", "5000c500123456789", "0x5000c500123456", "6000c50012345678"} {
+		r := ataRaw(t, []fxAttr{{id: 1, raw: 0x0003_0000_1000}}, nil, nil, SMARTHealthPassed)
+		r.Model = "ST20000NM007D-3DJ103"
+		r.ATA.WWN, r.ATA.RotationRate, r.ATA.StructureVersion = wwn, 7200, 0x000A
+		assert.Empty(t, decodeSMART(r).ATAAttributes[0].Unit, "WWN %q", wwn)
+	}
 }
 
 func TestDecodeSMARTATADeviceStatisticsPreferred(t *testing.T) {

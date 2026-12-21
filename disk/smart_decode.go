@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math/bits"
 	"os"
-	"strings"
 )
 
 // smartTarget is one device an OS transport can read.
@@ -180,7 +179,15 @@ var ataAttributeNames = map[uint8]string{
 }
 
 // ataCountAttributes hold an event count in the low 32 raw bits.
-var ataCountAttributes = map[uint8]bool{4: true, 5: true, 10: true, 12: true, 187: true, 196: true, 197: true, 198: true, 199: true}
+var ataCountAttributes = map[uint8]bool{4: true, 10: true, 12: true, 187: true, 196: true, 198: true, 199: true}
+
+// ataCount16Attributes hold an event count in the low 16 raw bits. Some
+// drives keep a second 16-bit counter in bits 31:16 (Seagate counts events
+// since SMART was last reset there), so reading 32 bits would turn 5
+// reallocated sectors into 327685. The cost is that a count above 65535 is
+// truncated on drives that use more bits. Device Statistics have no such
+// limit and are preferred.
+var ataCount16Attributes = map[uint8]bool{5: true, 197: true}
 
 // ataTemperature reads a temperature from the low raw byte, where every
 // vendor puts the current value. Some vendors pack the minimum and
@@ -191,12 +198,46 @@ func ataTemperature(raw uint64) (int64, bool) {
 	return t, t >= -40 && t <= 127
 }
 
+// ataSeagateOUIs are the IEEE OUIs registered to Seagate Technology that
+// identify drives using the layout below. 00-04-CF is also registered to
+// Seagate but is left out: it appears on drives of Samsung heritage too,
+// where the layout is not confirmed.
+var ataSeagateOUIs = map[string]bool{
+	"000c50": true, "0011c6": true, "0014c3": true, "001862": true,
+	"001d38": true, "002037": true, "0024b6": true, "b45253": true,
+}
+
+// ataSeagateLayoutVersion is the SMART structure version whose raw layout
+// of attributes 1, 7 and 195 is known. Later versions move the error count
+// of 1 and 7.
+const ataSeagateLayoutVersion = 0x000A
+
+// ataSeagateErrorLayout reports whether attributes 1, 7 and 195 use the
+// Seagate hard drive layout. Every condition must hold, so a drive with a
+// missing or unknown value is left raw: a wrong decode could report zero
+// errors on a failing drive. The model name is not used, because some
+// Seagate SSDs share the "ST" prefix and some OEM drives do not carry it.
+func ataSeagateErrorLayout(a ATASMARTData) bool {
+	if len(a.WWN) != 16 || a.WWN[0] != '5' || !ataSeagateOUIs[a.WWN[1:7]] {
+		return false
+	}
+	rotational := a.RotationRate >= 0x0401 && a.RotationRate <= 0xFFFE
+	return rotational && a.StructureVersion == ataSeagateLayoutVersion
+}
+
+// unitErrorsInWindow is the unit of an error count the drive clears after a
+// fixed amount of traffic.
+const unitErrorsInWindow = "errors_in_window"
+
 // decodeATAAttribute interprets the raw value where its meaning is known.
 //
-// Attributes 1 and 7 are vendor encoded. Seagate drives (model prefix
-// "ST") keep an error count in raw bits 47:32 and an operation count in
-// bits 31:0; that error count is decoded. Other vendors are left raw.
-func decodeATAAttribute(a ATASMARTAttribute, model string) ATASMARTDecodedAttribute {
+// Attributes 1, 7 and 195 are vendor encoded and stay raw unless
+// seagateErrors is set, see ataSeagateErrorLayout. The layout is a fact
+// taken from Seagate's openSeaChest (opensea-operations, src/smart.c): an
+// operation count in raw bytes 3-0 and an error count above it, in bytes
+// 5-4 for attribute 7 and in bytes 6-4 for 1 and 195, where byte 6 is the
+// reserved byte of the entry.
+func decodeATAAttribute(a ATASMARTAttribute, seagateErrors bool) ATASMARTDecodedAttribute {
 	d := ATASMARTDecodedAttribute{
 		ATASMARTAttribute: a,
 		Name:              ataAttributeNames[a.ID],
@@ -206,14 +247,18 @@ func decodeATAAttribute(a ATASMARTAttribute, model string) ATASMARTDecodedAttrib
 	switch {
 	case ataCountAttributes[a.ID]:
 		d.Decoded, d.Unit = int64(uint32(a.Raw)), "count"
+	case ataCount16Attributes[a.ID]:
+		d.Decoded, d.Unit = int64(uint16(a.Raw)), "count"
 	case a.ID == 9:
 		d.Decoded, d.Unit = int64(uint32(a.Raw)), "hours"
 	case a.ID == 194 || a.ID == 190:
 		if t, ok := ataTemperature(a.Raw); ok {
 			d.Decoded, d.Unit = t, "celsius"
 		}
-	case (a.ID == 1 || a.ID == 7) && strings.HasPrefix(model, "ST"):
-		d.Decoded, d.Unit = int64((a.Raw>>32)&0xFFFF), "errors"
+	case seagateErrors && a.ID == 7:
+		d.Decoded, d.Unit = int64(uint16(a.Raw>>32)), unitErrorsInWindow
+	case seagateErrors && (a.ID == 1 || a.ID == 195):
+		d.Decoded, d.Unit = int64(a.Reserved)<<16|int64(uint16(a.Raw>>32)), unitErrorsInWindow
 	}
 	return d
 }
@@ -289,6 +334,11 @@ func decodeATA(s *SMARTStat, r SMARTRawStat) {
 			s.setU(f, dst, uint64(uint32(at.Raw)))
 		}
 	}
+	low16 := func(f SMARTField, dst *uint64, id uint8) {
+		if at, ok := byID[id]; ok {
+			s.setU(f, dst, uint64(uint16(at.Raw)))
+		}
+	}
 	for _, id := range []uint8{194, 190} {
 		if at, ok := byID[id]; ok {
 			if t, ok := ataTemperature(at.Raw); ok {
@@ -298,15 +348,17 @@ func decodeATA(s *SMARTStat, r SMARTRawStat) {
 	}
 	low32(SMARTFieldPowerOnHours, &s.PowerOnHours, 9)
 	low32(SMARTFieldPowerCycles, &s.PowerCycles, 12)
-	low32(SMARTFieldReallocatedSectors, &s.ReallocatedSectors, 5)
-	low32(SMARTFieldPendingSectors, &s.PendingSectors, 197)
+	// See ataCount16Attributes.
+	low16(SMARTFieldReallocatedSectors, &s.ReallocatedSectors, 5)
+	low16(SMARTFieldPendingSectors, &s.PendingSectors, 197)
 	low32(SMARTFieldUncorrectableSectors, &s.UncorrectableSectors, 198)
 	low32(SMARTFieldReportedUncorrectable, &s.ReportedUncorrectable, 187)
 	low32(SMARTFieldInterfaceCRCErrors, &s.InterfaceCRCErrors, 199)
 
+	seagateErrors := ataSeagateErrorLayout(a)
 	prefailFailing := false
 	for _, at := range a.Attributes {
-		d := decodeATAAttribute(at, r.Model)
+		d := decodeATAAttribute(at, seagateErrors)
 		s.ATAAttributes = append(s.ATAAttributes, d)
 		if d.FailingNow {
 			name := d.Name

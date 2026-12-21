@@ -33,6 +33,8 @@ type fxIdentify struct {
 	smartEnabled            bool
 	gpl                     bool
 	sectorSizeBytes         uint32 // 0 means the 512-byte default
+	wwn                     uint64 // words 108-111; sets the validity bits when not 0
+	rotationRate            uint16 // word 217
 	checksum                bool
 }
 
@@ -53,6 +55,14 @@ func buildATAIdentify(f fxIdentify) []byte {
 		w84 |= 1 << 5
 		w87 |= 1 << 5
 	}
+	if f.wwn != 0 {
+		w84 |= 1 << 8
+		w87 |= 1 << 8
+		for i := 0; i < 4; i++ {
+			w(108+i, uint16(f.wwn>>(48-16*i)))
+		}
+	}
+	w(217, f.rotationRate)
 	w(82, w82)
 	w(83, 0x4000)
 	w(84, w84|0x4000)
@@ -81,6 +91,7 @@ type fxAttr struct {
 	flags        uint16
 	value, worst uint8
 	raw          uint64
+	reserved     uint8
 }
 
 func smartChecksum(b []byte) {
@@ -103,7 +114,15 @@ func buildATASMARTData(attrs []fxAttr) []byte {
 		for k := 0; k < 6; k++ {
 			e[5+k] = byte(a.raw >> (8 * k))
 		}
+		e[11] = a.reserved
 	}
+	smartChecksum(b)
+	return b
+}
+
+// withStructureVersion sets bytes 0-1 of a SMART READ DATA sector.
+func withStructureVersion(b []byte, v uint16) []byte {
+	binary.LittleEndian.PutUint16(b, v)
 	smartChecksum(b)
 	return b
 }

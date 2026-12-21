@@ -48,6 +48,8 @@ type ataIdentity struct {
 	smartEnabled            bool
 	gpl                     bool
 	logicalSectorSize       uint32
+	wwn                     string // "" when not valid
+	rotationRate            uint16
 }
 
 // ataDevice runs one ATA command. data is nil for non-data commands, and
@@ -264,6 +266,8 @@ func parseATAIdentify(b []byte) (ataIdentity, error) {
 		firmware:          ataIDString(b[23*2 : 27*2]),
 		model:             ataIDString(b[27*2 : 47*2]),
 		logicalSectorSize: 512,
+		wwn:               parseATAWWN(w),
+		rotationRate:      w(217),
 	}
 	if w82 := w(82); w82 != 0xFFFF {
 		id.smartSupported = w82&1 != 0
@@ -278,6 +282,21 @@ func parseATAIdentify(b []byte) (ataIdentity, error) {
 		}
 	}
 	return id, nil
+}
+
+// parseATAWWN reads the World Wide Name from IDENTIFY DEVICE words 108-111.
+// ACS sets bit 8 of words 84 and 87 on a device that has one, and fixes the
+// NAA field at 5h. Anything else returns "".
+func parseATAWWN(w func(int) uint16) string {
+	for _, i := range []int{84, 87} {
+		if !validWord(w(i)) || w(i)&(1<<8) == 0 {
+			return ""
+		}
+	}
+	if w(108)>>12 != 5 {
+		return ""
+	}
+	return fmt.Sprintf("%04x%04x%04x%04x", w(108), w(109), w(110), w(111))
 }
 
 func parseATASMARTData(b []byte) ([]ATASMARTAttribute, error) {
@@ -298,11 +317,12 @@ func parseATASMARTData(b []byte) ([]ATASMARTAttribute, error) {
 			raw = raw<<8 | uint64(e[5+k])
 		}
 		attrs = append(attrs, ATASMARTAttribute{
-			ID:    e[0],
-			Flags: binary.LittleEndian.Uint16(e[1:]),
-			Value: e[3],
-			Worst: e[4],
-			Raw:   raw,
+			ID:       e[0],
+			Flags:    binary.LittleEndian.Uint16(e[1:]),
+			Value:    e[3],
+			Worst:    e[4],
+			Raw:      raw,
+			Reserved: e[11],
 		})
 	}
 	return attrs, nil
@@ -449,6 +469,8 @@ func readATA(ctx context.Context, dev ataDevice, opts smartOptions) (SMARTRawSta
 			SMARTEnabled:      id.smartEnabled,
 			ReturnStatus:      SMARTHealthUnknown,
 			LogicalSectorSize: id.logicalSectorSize,
+			WWN:               id.wwn,
+			RotationRate:      id.rotationRate,
 		},
 	}
 	if !id.smartSupported {
@@ -476,6 +498,7 @@ func readATA(ctx context.Context, dev ataDevice, opts smartOptions) (SMARTRawSta
 	if r.ATA.Attributes, err = parseATASMARTData(data); err != nil {
 		return r, err
 	}
+	r.ATA.StructureVersion = binary.LittleEndian.Uint16(data)
 	// Thresholds are obsolete in recent ACS; their absence is not an error.
 	th := make([]byte, 512)
 	if _, err := dev.execATA(ctx, ataCmdSMARTReadThresholds(), th); err == nil {
