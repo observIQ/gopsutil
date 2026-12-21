@@ -96,3 +96,39 @@ func TestGetMountFSTypeWithContext_FromMntctl(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "nfs3", fstype)
 }
+
+func TestGetMountFSTypeWithContext_DeviceFallback(t *testing.T) {
+	useFakeMounts(t)
+
+	// A device name works when no mount point matches it.
+	fstype, err := GetMountFSTypeWithContext(context.Background(), "/dev/hd1")
+	require.NoError(t, err)
+	assert.Equal(t, "jfs2", fstype)
+
+	// procfs is not skipped here.
+	fstype, err = GetMountFSTypeWithContext(context.Background(), "/proc")
+	require.NoError(t, err)
+	assert.Equal(t, "procfs", fstype)
+
+	fstype, err = GetMountFSTypeWithContext(context.Background(), "/nonexistent")
+	require.NoError(t, err)
+	assert.Empty(t, fstype)
+}
+
+func TestGetMountFSTypeWithContext_MountPointBeforeDevice(t *testing.T) {
+	t.Setenv("HOST_ETC", "testdata/aix")
+	orig := aixMounts
+	// In a WPAR, /myfs is the device of an earlier entry and the mount point
+	// of a later one. The mount point match is used.
+	aixMounts = func() ([]common.AIXMount, error) {
+		return []common.AIXMount{
+			{Object: "/myfs", Stub: "/wpar/myfs", Host: "-", Args: "rw", GfsType: 1},
+			{Object: "/dev/fslv00", Stub: "/myfs", Host: "-", Args: "rw,log=INLINE", GfsType: 0},
+		}, nil
+	}
+	t.Cleanup(func() { aixMounts = orig })
+
+	fstype, err := GetMountFSTypeWithContext(context.Background(), "/myfs")
+	require.NoError(t, err)
+	assert.Equal(t, "jfs2", fstype)
+}
