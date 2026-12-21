@@ -184,29 +184,22 @@ func linuxErrno(err error) error {
 	return err
 }
 
-type smartReadFunc = func(context.Context, smartOptions) (SMARTRawStat, error)
-
 // withSensorFallback falls back to the unprivileged hwmon temperature
-// when the device cannot be read (no permission, no health interface).
-// A drive skipped for standby stays skipped, since the drivetemp sensor
-// can wake it.
+// when the device cannot be read. See withFallback.
 func withSensorFallback(read smartReadFunc, hwmon string) smartReadFunc {
-	return func(ctx context.Context, opts smartOptions) (SMARTRawStat, error) {
-		r, err := read(ctx, opts)
-		if err == nil || hwmon == "" || errors.Is(err, ErrDeviceStandby) || ctx.Err() != nil ||
-			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return r, err
-		}
-		t, terr := readHwmonTemp(hwmon)
-		if terr != nil {
-			return r, err
+	if hwmon == "" {
+		return read
+	}
+	return withFallback(read, func(context.Context, smartOptions) (SMARTRawStat, error) {
+		t, err := readHwmonTemp(hwmon)
+		if err != nil {
+			return SMARTRawStat{}, err
 		}
 		return SMARTRawStat{
 			Protocol: SMARTProtocolSensor,
-			Model:    r.Model,
 			Sensor:   SMARTSensorReading{Source: filepath.Base(filepath.Dir(hwmon)), TemperatureCelsius: t},
 		}, nil
-	}
+	})
 }
 
 func openLinuxDevice(path string) (int, error) {

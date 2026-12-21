@@ -326,3 +326,30 @@ func TestSMARTCollect(t *testing.T) {
 	_, err = smartCollect(ctx, nil, targets)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestWithFallback(t *testing.T) {
+	sensor := func(context.Context, smartOptions) (SMARTRawStat, error) {
+		return SMARTRawStat{Protocol: SMARTProtocolSensor, Sensor: SMARTSensorReading{Source: "s", TemperatureCelsius: 40}}, nil
+	}
+	noSensor := func(context.Context, smartOptions) (SMARTRawStat, error) { return SMARTRawStat{}, errFake }
+	failWith := func(err error) smartReadFunc {
+		return func(context.Context, smartOptions) (SMARTRawStat, error) { return SMARTRawStat{}, err }
+	}
+	for _, cause := range []error{os.ErrPermission, ErrSMARTNotSupported, ErrSMARTDisabled} {
+		r, err := withFallback(failWith(cause), sensor)(context.Background(), smartOptions{})
+		require.NoError(t, err, "cause %v", cause)
+		assert.Equal(t, SMARTProtocolSensor, r.Protocol)
+	}
+	for _, cause := range []error{ErrDeviceStandby, context.Canceled, context.DeadlineExceeded} {
+		_, err := withFallback(failWith(cause), sensor)(context.Background(), smartOptions{})
+		require.ErrorIs(t, err, cause)
+	}
+	_, err := withFallback(failWith(os.ErrPermission), noSensor)(context.Background(), smartOptions{})
+	require.ErrorIs(t, err, os.ErrPermission, "fallback failure keeps the original error")
+	_, err = withFallback(failWith(os.ErrPermission), nil)(context.Background(), smartOptions{})
+	require.ErrorIs(t, err, os.ErrPermission, "nil fallback")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = withFallback(failWith(os.ErrPermission), sensor)(ctx, smartOptions{})
+	require.ErrorIs(t, err, os.ErrPermission, "no fallback after cancel")
+}
