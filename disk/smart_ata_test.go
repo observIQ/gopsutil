@@ -133,6 +133,59 @@ func TestParseATAIdentify(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestParseATAIdentifyWWNAndRotation(t *testing.T) {
+	const wwn = 0x5000_C500_1234_5678
+	build := func(edit func(b []byte)) []byte {
+		b := buildATAIdentify(fxIdentify{model: "X", wwn: wwn, rotationRate: 7200})
+		if edit != nil {
+			edit(b)
+		}
+		return b
+	}
+	word := func(i int, v uint16) func([]byte) {
+		return func(b []byte) { b[i*2], b[i*2+1] = byte(v), byte(v>>8) }
+	}
+	tests := []struct {
+		name string
+		edit func(b []byte)
+		want string
+	}{
+		{"valid", nil, "5000c50012345678"},
+		{"word 84 bit 8 clear", word(84, 0x4000), ""},
+		{"word 87 bit 8 clear", word(87, 0x4000), ""},
+		{"word 84 not valid", word(84, 0x0100), ""},
+		{"word 87 not valid", word(87, 0xC100), ""},
+		{"NAA 6", word(108, 0x6000), ""},
+		{"all zero", func(b []byte) { clear(b[216:224]) }, ""},
+		{"all ones", func(b []byte) {
+			for i := 216; i < 224; i++ {
+				b[i] = 0xFF
+			}
+		}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id, err := parseATAIdentify(build(tt.edit))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, id.wwn)
+			assert.Equal(t, uint16(7200), id.rotationRate)
+		})
+	}
+}
+
+func TestATAParsersShortBuffers(t *testing.T) {
+	id := buildATAIdentify(fxIdentify{model: "X", wwn: 0x5000_C500_1234_5678, rotationRate: 7200})
+	data := buildATASMARTData(fxAttrs)
+	assert.NotPanics(t, func() {
+		for n := 0; n < 512; n++ {
+			_, err := parseATAIdentify(id[:n:n])
+			require.Error(t, err, "IDENTIFY, %d bytes", n)
+			_, err = parseATASMARTData(data[:n:n])
+			require.Error(t, err, "SMART READ DATA, %d bytes", n)
+		}
+	})
+}
+
 var fxAttrs = []fxAttr{
 	{id: 1, flags: 0x000F, value: 100, worst: 100, raw: 0x0000_0012_3456_7890 & (1<<48 - 1)},
 	{id: 5, flags: 0x0033, value: 100, worst: 100, raw: 0},
@@ -162,6 +215,12 @@ func TestParseATASMARTData(t *testing.T) {
 	assert.True(t, attrs[1].IsPrefailure())
 	assert.False(t, attrs[2].IsPrefailure())
 
+	t.Run("reserved byte kept apart from raw", func(t *testing.T) {
+		attrs, err := parseATASMARTData(buildATASMARTData([]fxAttr{{id: 1, raw: 0xFFFF_0000_0001, reserved: 0xAB}}))
+		require.NoError(t, err)
+		assert.Equal(t, uint64(0xFFFF_0000_0001), attrs[0].Raw)
+		assert.Equal(t, uint8(0xAB), attrs[0].Reserved)
+	})
 	t.Run("bad checksum", func(t *testing.T) {
 		b := buildATASMARTData(fxAttrs)
 		b[511]++
@@ -269,6 +328,7 @@ func newFakeATADrive() *fakeATA {
 		identify: buildATAIdentify(fxIdentify{
 			model: "QEMU HARDDISK", serial: "QM00001", firmware: "2.5+",
 			smartSupported: true, smartEnabled: true, gpl: true,
+			wwn: 0x5001_4EE0_1234_5678, rotationRate: 5400,
 		}),
 		smartData:    buildATASMARTData(fxAttrs),
 		thresholds:   buildATAThresholds(map[uint8]uint8{1: 6, 5: 36}, []uint8{1, 5}),
@@ -297,6 +357,9 @@ func TestReadATA(t *testing.T) {
 		assert.True(t, r.ATA.SMARTEnabled)
 		assert.Equal(t, SMARTHealthPassed, r.ATA.ReturnStatus)
 		assert.Equal(t, uint32(512), r.ATA.LogicalSectorSize)
+		assert.Equal(t, "50014ee012345678", r.ATA.WWN)
+		assert.Equal(t, uint16(5400), r.ATA.RotationRate)
+		assert.Equal(t, uint16(0x0010), r.ATA.StructureVersion)
 		require.Len(t, r.ATA.Attributes, len(fxAttrs))
 		assert.True(t, r.ATA.Attributes[0].HasThreshold)
 		assert.Equal(t, []ATADeviceStatistic{
