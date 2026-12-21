@@ -35,6 +35,8 @@ type fbsdCCBLayout struct {
 	cgdlPeriphName, cgdlUnitNumber int
 
 	nvmePTSize, nvmePTCpl, nvmePTBuf, nvmePTLen, nvmePTIsRead int
+
+	senseSize int // sizeof(struct scsi_sense_data)
 }
 
 const (
@@ -79,6 +81,7 @@ var fbsdLayoutAMD64 = fbsdCCBLayout{
 	ataioCmd: 208, ataioRes: 222, ataioDataPtr: 240, ataioDxferLen: 248,
 	cgdlPeriphName: 200, cgdlUnitNumber: 216,
 	nvmePTSize: 104, nvmePTCpl: 64, nvmePTBuf: 80, nvmePTLen: 88, nvmePTIsRead: 92,
+	senseSize: fbsdSSDFullSize,
 }
 
 var fbsdLayout386 = fbsdCCBLayout{
@@ -91,6 +94,7 @@ var fbsdLayout386 = fbsdCCBLayout{
 	ataioCmd: 124, ataioRes: 138, ataioDataPtr: 152, ataioDxferLen: 156,
 	cgdlPeriphName: 120, cgdlUnitNumber: 136,
 	nvmePTSize: 96, nvmePTCpl: 64, nvmePTBuf: 80, nvmePTLen: 84, nvmePTIsRead: 88,
+	senseSize: fbsdSSDFullSize,
 }
 
 // fbsdLayoutARM is armv7: 32-bit pointers, but 64-bit fields are 8-byte
@@ -105,6 +109,21 @@ var fbsdLayoutARM = fbsdCCBLayout{
 	ataioCmd: 132, ataioRes: 146, ataioDataPtr: 160, ataioDxferLen: 164,
 	cgdlPeriphName: 128, cgdlUnitNumber: 144,
 	nvmePTSize: 96, nvmePTCpl: 64, nvmePTBuf: 80, nvmePTLen: 84, nvmePTIsRead: 88,
+	senseSize: fbsdSSDFullSize,
+}
+
+// fbsdLayoutDragonFly is DragonFly 6.4 amd64 (bus/cam/cam_ccb.h). Its CAM
+// has no XPT_ATA_IO: ahci(4) presents SATA disks as da(4) and translates
+// ATA PASS-THROUGH. Its scsi_sense_data is 32 bytes.
+var fbsdLayoutDragonFly = fbsdCCBLayout{
+	ccbSize: 720, ptrSize: 8,
+	camIOCommand: 3268416770, camGetPassthru: 3268416771,
+	funcCode: 80, status: 84, flags: 108, retryCount: 64, timeout: 144,
+	csioDataPtr: 224, csioDxferLen: 232, csioSenseData: 236,
+	csioSenseLen: 268, csioCDBLen: 269, csioSCSIStatus: 272,
+	csioSenseResid: 273, csioCDBIO: 280, csioTagAction: 306,
+	cgdlPeriphName: 208, cgdlUnitNumber: 224,
+	senseSize: 32,
 }
 
 func (l fbsdCCBLayout) putPtr(b []byte, off int, p uint64) {
@@ -139,7 +158,7 @@ func (l fbsdCCBLayout) encodeSCSIIO(cdb []byte, data uint64, dataLen int, timeou
 	b := l.header(fbsdXPTSCSIIO, fbsdDirFlags(dataLen), timeoutMS)
 	l.putPtr(b, l.csioDataPtr, data)
 	binary.LittleEndian.PutUint32(b[l.csioDxferLen:], uint32(dataLen))
-	b[l.csioSenseLen] = fbsdSSDFullSize
+	b[l.csioSenseLen] = uint8(l.senseSize)
 	b[l.csioCDBLen] = uint8(len(cdb))
 	copy(b[l.csioCDBIO:l.csioCDBIO+16], cdb)
 	b[l.csioTagAction] = fbsdMsgSimpleQTag
@@ -156,7 +175,7 @@ func (l fbsdCCBLayout) decodeSCSIIO(b []byte) (uint32, scsiResult) {
 	r := scsiResult{status: b[l.csioSCSIStatus]}
 	if st&fbsdCAMAutosnsValid != 0 {
 		n := int(b[l.csioSenseLen]) - int(b[l.csioSenseResid])
-		if n > 0 && n <= fbsdSSDFullSize {
+		if n > 0 && n <= l.senseSize {
 			r.sense = append([]byte(nil), b[l.csioSenseData:l.csioSenseData+n]...)
 		}
 	}
@@ -327,13 +346,13 @@ func fbsdDiskList(kernDisks string) []fbsdDisk {
 		unit := strings.TrimRight(name, "0123456789")
 		var kind fbsdDiskKind
 		switch unit {
-		case "md", "cd":
+		case "md", "cd", "vn":
 			continue
 		case "ada":
 			kind = fbsdDiskATA
 		case "da":
 			kind = fbsdDiskSCSI
-		case "nda", "nvd":
+		case "nda", "nvd", "nvme":
 			kind = fbsdDiskNVMe
 		default:
 			kind = fbsdDiskOther
@@ -342,4 +361,39 @@ func fbsdDiskList(kernDisks string) []fbsdDisk {
 	}
 	sort.Slice(disks, func(i, j int) bool { return disks[i].name < disks[j].name })
 	return disks
+}
+
+// DragonFly's nvme(4) disk node answers NVMEIOCGETLOG
+// (sys/dev/disk/nvme/nvme_ioctl.h), which reads one log page with NSID
+// FFFFFFFFh and nothing else. struct nvme_getlog_ioctl is lid, a pad
+// byte, the 16-bit status code, ret_size, beg_offset, then a 4096-byte
+// data union.
+const (
+	dflyGetLogSize     = 12 + 4096
+	dflyNVMeIOCGetLog  = 0xC0000000 | dflyGetLogSize<<16 | 'O'<<8
+	dflyGetLogInfoOffs = 12
+)
+
+func dflyEncodeGetLog(c nvmeAdminCommand, dataLen int) ([]byte, error) {
+	if err := c.checkAllowed(); err != nil {
+		return nil, err
+	}
+	if c.Opcode != nvmeAdminGetLogPage {
+		return nil, fmt.Errorf("NVMEIOCGETLOG reads log pages only: %w", ErrSMARTNotSupported)
+	}
+	if dataLen < 4 || dataLen%4 != 0 || dataLen > dflyGetLogSize-dflyGetLogInfoOffs {
+		return nil, fmt.Errorf("log page length %d", dataLen)
+	}
+	b := make([]byte, dflyGetLogSize)
+	b[0] = uint8(c.CDW10)
+	binary.LittleEndian.PutUint32(b[4:], uint32(dataLen))
+	return b, nil
+}
+
+func dflyDecodeGetLog(b, data []byte) error {
+	if err := nvmeStatusErr(uint32(binary.LittleEndian.Uint16(b[2:]) & 0xFF)); err != nil {
+		return err
+	}
+	copy(data, b[dflyGetLogInfoOffs:])
+	return nil
 }

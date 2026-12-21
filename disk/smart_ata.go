@@ -487,12 +487,16 @@ func readATA(ctx context.Context, dev ataDevice, opts smartOptions) (SMARTRawSta
 
 // readATADevStats reads the Device Statistics log, with READ LOG EXT when
 // the General Purpose Logging feature set is there and SMART READ LOG
-// otherwise. It is best effort: failures leave statistics out.
+// otherwise, or when the transport cannot send 48-bit commands. It is best
+// effort: failures leave statistics out.
 func readATADevStats(ctx context.Context, dev ataDevice, gpl bool) []ATADeviceStatistic {
 	var stats []ATADeviceStatistic
 	if gpl {
 		b := make([]byte, 512)
 		if _, err := dev.execATA(ctx, ataCmdReadLogExt(0), b); err != nil {
+			if errors.Is(err, ErrSMARTNotSupported) {
+				return readATADevStatsSMARTLog(ctx, dev)
+			}
 			return nil
 		}
 		list, err := parseATADevStatPageList(b)
@@ -512,6 +516,11 @@ func readATADevStats(ctx context.Context, dev ataDevice, gpl bool) []ATADeviceSt
 		}
 		return stats
 	}
+	return readATADevStatsSMARTLog(ctx, dev)
+}
+
+func readATADevStatsSMARTLog(ctx context.Context, dev ataDevice) []ATADeviceStatistic {
+	var stats []ATADeviceStatistic
 	b := make([]byte, 512)
 	if _, err := dev.execATA(ctx, ataCmdSMARTReadLog(1), b); err != nil {
 		return nil

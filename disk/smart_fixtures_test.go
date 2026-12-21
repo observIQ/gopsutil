@@ -167,6 +167,7 @@ type fakeATA struct {
 	identifyErr    error
 	smartDataErr   error
 	gplReadLogOnly bool
+	extUnsupported bool // 48-bit commands fail, as on a transport without them
 	sent           []ataCommand
 	disallowed     []ataCommand
 }
@@ -178,6 +179,9 @@ func (f *fakeATA) execATA(_ context.Context, c ataCommand, data []byte) (ataRegi
 	if err := c.checkAllowed(); err != nil {
 		f.disallowed = append(f.disallowed, c)
 		return ataRegisters{}, err
+	}
+	if c.Ext && f.extUnsupported {
+		return ataRegisters{}, fmt.Errorf("fake: 48-bit command: %w", ErrSMARTNotSupported)
 	}
 	fill := func(src []byte) {
 		copy(data, src)
