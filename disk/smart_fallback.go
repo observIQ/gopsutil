@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build !linux && !windows
+//go:build !linux && !windows && !(freebsd && (amd64 || 386 || arm64 || arm))
 
 package disk
 
