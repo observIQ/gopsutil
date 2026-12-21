@@ -76,10 +76,19 @@ func GetMountFSTypeWithContext(ctx context.Context, mp string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, m := range mounts {
+	// A mount point match is used before a device match. In a WPAR, a path can
+	// be the device of one mount and the mount point of another.
+	byDevice := -1
+	for i, m := range mounts {
 		if m.Stub == mp {
 			return vfsNames(ctx)[m.GfsType], nil
 		}
+		if byDevice < 0 && m.Object == mp {
+			byDevice = i
+		}
+	}
+	if byDevice >= 0 {
+		return vfsNames(ctx)[mounts[byDevice].GfsType], nil
 	}
 	return "", nil
 }
