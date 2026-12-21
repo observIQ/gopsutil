@@ -130,3 +130,16 @@ func readNVMe(ctx context.Context, dev nvmeDevice, _ smartOptions) (SMARTRawStat
 	r.NVMe = l
 	return r, nil
 }
+
+// nvmeStatusErr maps an NVMe completion status (SCT in bits 10:8, SC in
+// bits 7:0). Invalid opcode and invalid field mean "not supported".
+func nvmeStatusErr(status uint32) error {
+	if status == 0 {
+		return nil
+	}
+	sct, sc := (status>>8)&0x7, status&0xFF
+	if sct == 0 && (sc == 0x01 || sc == 0x02) {
+		return fmt.Errorf("NVMe status %03Xh: %w", status&0x7FF, ErrSMARTNotSupported)
+	}
+	return fmt.Errorf("NVMe status %03Xh", status&0x7FF)
+}

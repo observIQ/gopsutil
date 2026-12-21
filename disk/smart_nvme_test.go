@@ -122,3 +122,12 @@ func TestReadNVMe(t *testing.T) {
 		require.ErrorIs(t, err, errFake)
 	})
 }
+
+func TestNVMeStatusErr(t *testing.T) {
+	require.NoError(t, nvmeStatusErr(0))
+	require.ErrorIs(t, nvmeStatusErr(0x0001), ErrSMARTNotSupported, "invalid opcode")
+	require.ErrorIs(t, nvmeStatusErr(0x4002), ErrSMARTNotSupported, "invalid field, DNR set")
+	err := nvmeStatusErr(0x0281) // SCT 2 media error
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrSMARTNotSupported)
+}
