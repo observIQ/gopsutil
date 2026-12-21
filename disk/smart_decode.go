@@ -5,6 +5,7 @@ package disk
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/bits"
 	"os"
@@ -399,5 +400,27 @@ func decodeSCSI(s *SMARTStat, l SCSIHealthLog) {
 	}
 	if d, ok := scsiParam(l, 0x11, 0x0001); ok && len(d) >= 4 {
 		s.setU(SMARTFieldPercentageUsed, &s.PercentageUsed, uint64(d[3]))
+	}
+}
+
+type smartReadFunc = func(context.Context, smartOptions) (SMARTRawStat, error)
+
+// withFallback runs fallback when read fails, typically for lack of
+// privilege or of a health interface, and returns its result instead. A
+// drive skipped for standby stays skipped, since a sensor read can wake it,
+// and a cancelled context is not retried. When the fallback fails too, the
+// original error is kept.
+func withFallback(read, fallback smartReadFunc) smartReadFunc {
+	return func(ctx context.Context, opts smartOptions) (SMARTRawStat, error) {
+		r, err := read(ctx, opts)
+		if err == nil || fallback == nil || ctx.Err() != nil || errors.Is(err, ErrDeviceStandby) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return r, err
+		}
+		fr, ferr := fallback(ctx, opts)
+		if ferr != nil {
+			return r, err
+		}
+		return fr, nil
 	}
 }
