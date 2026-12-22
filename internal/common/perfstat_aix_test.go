@@ -41,6 +41,7 @@ func TestPerfstatLayouts(t *testing.T) {
 	assert.Equal(t, uintptr(240), unsafe.Offsetof(PerfstatDisk{}.RBlks))
 	assert.Equal(t, uintptr(248), unsafe.Offsetof(PerfstatDisk{}.QDepth))
 	assert.Equal(t, uintptr(256), unsafe.Offsetof(PerfstatDisk{}.Time))
+	assert.Equal(t, uintptr(264), unsafe.Offsetof(PerfstatDisk{}.Adapter))
 	assert.Equal(t, uintptr(344), unsafe.Offsetof(PerfstatDisk{}.RServ))
 	assert.Equal(t, uintptr(384), unsafe.Offsetof(PerfstatDisk{}.WServ))
 	assert.Equal(t, uintptr(440), unsafe.Offsetof(PerfstatDisk{}.WQTime))
