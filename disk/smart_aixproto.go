@@ -6,7 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"path"
 	"regexp"
 )
 
@@ -123,12 +123,12 @@ var (
 // a disk: the raw disk, or the controller for a disk whose adapter is an
 // NVMe controller, since NVME_PASSTHRU sends admin commands only there.
 // Optical drives are left out.
-func aixSMARTNode(dev, disk, adapter string) (path string, nvme, ok bool) {
+func aixSMARTNode(dev, disk, adapter string) (node string, nvme, ok bool) {
 	if !aixDiskRE.MatchString(disk) {
 		return "", false, false
 	}
 	if aixNVMeRE.MatchString(adapter) {
-		return filepath.Join(dev, adapter), true, true
+		return path.Join(dev, adapter), true, true
 	}
-	return filepath.Join(dev, "r"+disk), false, true
+	return path.Join(dev, "r"+disk), false, true
 }
