@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//go:build (freebsd && (amd64 || 386 || arm64 || arm)) || (dragonfly && amd64) || (netbsd && amd64) || (openbsd && amd64) || (solaris && amd64)
+//go:build (freebsd && (amd64 || 386 || arm64 || arm)) || (dragonfly && amd64) || (netbsd && amd64) || (openbsd && amd64) || (solaris && amd64) || aix
 
 package disk
 
