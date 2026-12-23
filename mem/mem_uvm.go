@@ -13,18 +13,19 @@ type uvmSwap struct {
 	pgSwapIn  uint64 // pages swapped in
 	pgSwapOut uint64 // pages swapped out
 	faults    uint64 // page faults
+	majFaults uint64 // page faults that waited for a pager
 }
 
 // swapMemoryStat converts the counters to a SwapMemoryStat.
-// UVM keeps no count of vnode pages paged in or out, nor of major faults, so
-// PgIn, PgOut and PgMajFault stay 0.
+// UVM keeps no count of vnode pages paged in or out, so PgIn and PgOut stay 0.
 func (u uvmSwap) swapMemoryStat() *SwapMemoryStat {
 	s := &SwapMemoryStat{
-		Total:   u.swPages * u.pageSize,
-		Used:    u.swInUse * u.pageSize,
-		Sin:     u.pgSwapIn * u.pageSize,
-		Sout:    u.pgSwapOut * u.pageSize,
-		PgFault: u.faults,
+		Total:      u.swPages * u.pageSize,
+		Used:       u.swInUse * u.pageSize,
+		Sin:        u.pgSwapIn * u.pageSize,
+		Sout:       u.pgSwapOut * u.pageSize,
+		PgFault:    u.faults,
+		PgMajFault: u.majFaults,
 	}
 	s.Free = s.Total - s.Used
 	if s.Total != 0 {
