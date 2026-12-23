@@ -27,8 +27,12 @@ func useFakeMemory(t *testing.T) {
 	perfstatPagingSpaceStats = func() ([]common.PerfstatPagingSpace, error) {
 		var hd6 common.PerfstatPagingSpace
 		copy(hd6.Name[:], "hd6")
-		hd6.MBSize, hd6.MBUsed = 10240, 10
-		return []common.PerfstatPagingSpace{hd6}, nil
+		hd6.MBSize, hd6.MBUsed, hd6.Active = 10240, 10, 1
+		// Defined, but not in use until swapon or the next boot, so not in the totals above either.
+		var paging00 common.PerfstatPagingSpace
+		copy(paging00.Name[:], "paging00")
+		paging00.MBSize = 128
+		return []common.PerfstatPagingSpace{hd6, paging00}, nil
 	}
 	t.Cleanup(func() { perfstatMemoryTotalStat, perfstatPagingSpaceStats = origMem, origSpaces })
 }

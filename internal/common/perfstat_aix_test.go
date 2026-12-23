@@ -72,6 +72,7 @@ func TestPerfstatLayouts(t *testing.T) {
 	assert.Equal(t, uintptr(248), unsafe.Sizeof(PerfstatPagingSpace{}))
 	assert.Equal(t, uintptr(208), unsafe.Offsetof(PerfstatPagingSpace{}.MBSize))
 	assert.Equal(t, uintptr(216), unsafe.Offsetof(PerfstatPagingSpace{}.MBUsed))
+	assert.Equal(t, uintptr(232), unsafe.Offsetof(PerfstatPagingSpace{}.Active))
 
 	assert.Equal(t, uintptr(688), unsafe.Sizeof(PerfstatPartitionTotal{}))
 	assert.Equal(t, uintptr(68), unsafe.Offsetof(PerfstatPartitionTotal{}.LparID))

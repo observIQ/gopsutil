@@ -1,0 +1,63 @@
+                     SmartOS 20261207T202507Z x86_64
+                    Copyright 2026 Edgecast Cloud LLC.
+
+  Built with the following components:
+
+[
+    {
+        "repo": "smartos-live",
+        "branch": "release-20261207",
+        "commit_date": "1796660619",
+        "rev": "2c0795037128a59d2e5fb00b178066604c9d6eee",
+        "url": "https://github.com/tritondatacenter/smartos-live.git"
+    },
+    {
+        "repo": "illumos-joyent",
+        "branch": "release-20261207",
+        "commit_date": "1796659582",
+        "rev": "d00729027cdc587ca07a1fdaa73b14c9a136bc6c",
+        "url": "https://github.com/TritonDataCenter/illumos-joyent.git"
+    },
+    {
+        "repo": "illumos-extra",
+        "branch": "release-20261207",
+        "commit_date": "1796404648",
+        "rev": "1db2bf13072a84da234ef03244bf3da158457200",
+        "url": "https://github.com/TritonDataCenter/illumos-extra.git"
+    },
+    {
+        "repo": "kbmd",
+        "branch": "release-20261207",
+        "commit_date": "1745358594",
+        "rev": "726dfaa6f72e7b8ce6b0cce88ff26b93feb0f574",
+        "url": "https://github.com/TritonDataCenter/kbmd.git"
+    },
+    {
+        "repo": "kvm",
+        "branch": "release-20261207",
+        "commit_date": "1758740126",
+        "rev": "a7f088a6252631a8fd3d86f413fe0c7809ac50c3",
+        "url": "https://github.com/TritonDataCenter/illumos-kvm.git"
+    },
+    {
+        "repo": "kvm-cmd",
+        "branch": "release-20261207",
+        "commit_date": "1756402607",
+        "rev": "1c9b441da90fe179451abab9aa8a4b926912d518",
+        "url": "https://github.com/TritonDataCenter/illumos-kvm-cmd.git"
+    },
+    {
+        "repo": "mdata-client",
+        "branch": "release-20261207",
+        "commit_date": "1745358546",
+        "rev": "b5f9dc8437c2be3824bd7f86cb2ca0edc70aea4e",
+        "url": "https://github.com/TritonDataCenter/mdata-client.git"
+    },
+    {
+        "repo": "ur-agent",
+        "branch": "release-20261207",
+        "commit_date": "1745358574",
+        "rev": "cc3cc3bfca21c77cf3b4541fcafde7c0fa3d30f1",
+        "url": "https://github.com/TritonDataCenter/sdc-ur-agent.git"
+    }
+]

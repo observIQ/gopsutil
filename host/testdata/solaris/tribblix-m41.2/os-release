@@ -1,0 +1,6 @@
+NAME=Tribblix
+VERSION=m41.2
+ID=tribblix
+ID_LIKE=illumos
+HOME_URL=http://www.tribblix.org/
+VARIANT_ID=tribblix
