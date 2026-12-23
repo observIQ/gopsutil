@@ -213,13 +213,16 @@ type PerfstatMemoryTotal struct {
 }
 
 // PerfstatPagingSpace is the part of perfstat_pagingspace_t from libperfstat.h that
-// gopsutil reads. Offsets and the 248-byte size were checked with gcc on AIX 7.2 and 7.3.
+// gopsutil reads. Offsets and the 248-byte size were checked with gcc on AIX 7.2 and 7.3, except
+// Active, which was checked against lsps -a.
 type PerfstatPagingSpace struct {
 	Name   [64]byte
 	_      [208 - 64]byte
 	MBSize int64
 	MBUsed int64
-	_      [248 - 224]byte
+	_      [232 - 224]byte
+	Active uint8 // 1 if in use, 0 if only defined
+	_      [248 - 233]byte
 }
 
 // PerfstatMemoryTotalStat reads perfstat_memory_total.

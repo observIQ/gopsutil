@@ -19,7 +19,7 @@ import (
 )
 
 func HostIDWithContext(ctx context.Context) (string, error) {
-	platform, err := parseReleaseFile()
+	platform, _, err := parseReleaseFile()
 	if err != nil {
 		return "", err
 	}
@@ -100,38 +100,16 @@ func VirtualizationWithContext(_ context.Context) (string, string, error) {
 	return "", "", common.ErrNotImplementedError
 }
 
-// Find distribution name from /etc/release
-func parseReleaseFile() (string, error) {
+// parseReleaseFile returns the distribution name and the contents of /etc/release.
+func parseReleaseFile() (platform, release string, err error) {
 	b, err := os.ReadFile("/etc/release")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	s := string(b)
-	s = strings.TrimSpace(s)
-
-	var platform string
-
-	switch {
-	case strings.HasPrefix(s, "SmartOS"):
-		platform = "SmartOS"
-	case strings.HasPrefix(s, "OpenIndiana"):
-		platform = "OpenIndiana"
-	case strings.HasPrefix(s, "OmniOS"):
-		platform = "OmniOS"
-	case strings.HasPrefix(s, "Open Storage"):
-		platform = "NexentaStor"
-	case strings.HasPrefix(s, "Solaris"):
-		platform = "Solaris"
-	case strings.HasPrefix(s, "Oracle Solaris"):
-		platform = "Solaris"
-	default:
-		platform = strings.Fields(s)[0]
-	}
-
-	return platform, nil
+	return sunosPlatform(string(b)), string(b), nil
 }
 
-// parseUnameOutput returns platformFamily, kernelVersion and platformVersion
+// parseUnameOutput returns the sysname, release and version of uname(2)
 func parseUnameOutput() (string, string, string, error) {
 	var utsname unix.Utsname
 	if err := unix.Uname(&utsname); err != nil {
@@ -150,15 +128,18 @@ func KernelVersionWithContext(_ context.Context) (string, error) {
 }
 
 func PlatformInformationWithContext(_ context.Context) (string, string, string, error) {
-	platform, err := parseReleaseFile()
+	platform, release, err := parseReleaseFile()
 	if err != nil {
 		return "", "", "", err
 	}
 
-	platformFamily, _, platformVersion, err := parseUnameOutput()
+	platformFamily, _, unameVersion, err := parseUnameOutput()
 	if err != nil {
 		return "", "", "", err
 	}
 
-	return platform, platformFamily, platformVersion, nil
+	// Not every distribution has /etc/os-release.
+	osRelease, _ := os.ReadFile("/etc/os-release")
+
+	return platform, platformFamily, sunosPlatformVersion(platform, release, string(osRelease), unameVersion), nil
 }

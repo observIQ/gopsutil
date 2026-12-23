@@ -262,6 +262,13 @@ func parseProcessorInfo(cmdOutput string) ([]InfoStat, error) {
 	return result, nil
 }
 
-func CountsWithContext(_ context.Context, _ bool) (int, error) {
-	return runtime.NumCPU(), nil
+func CountsWithContext(ctx context.Context, logical bool) (int, error) {
+	if logical {
+		return runtime.NumCPU(), nil
+	}
+	out, err := invoke.CommandWithContext(ctx, "kstat", "-p", "cpu_info:::/^chip_id$|^core_id$|^state$/")
+	if err != nil {
+		return 0, fmt.Errorf("cannot execute kstat: %w", err)
+	}
+	return parseSunOSPhysicalCores(out), nil
 }

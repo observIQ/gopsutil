@@ -28,6 +28,9 @@ const (
 
 	// _MNTTAB default place to read mount information
 	_MNTTAB = "/etc/mnttab"
+
+	// stRdonly is ST_RDONLY in sys/statvfs.h
+	stRdonly = 0x1
 )
 
 // A blacklist of read-only virtual filesystems.  Writable filesystems are of
@@ -74,7 +77,9 @@ func PartitionsWithContext(_ context.Context, _ bool) ([]PartitionStat, error) {
 			Device:     fields[0],
 			Mountpoint: fields[1],
 			Fstype:     fields[2],
-			Opts:       strings.Split(fields[3], ","),
+			Opts: sunosMountOpts(fields[3], fields[2], func() (bool, error) {
+				return statvfsReadOnly(fields[1])
+			}),
 		})
 	}
 	if err := scanner.Err(); err != nil {
@@ -82,6 +87,14 @@ func PartitionsWithContext(_ context.Context, _ bool) ([]PartitionStat, error) {
 	}
 
 	return ret, err
+}
+
+func statvfsReadOnly(path string) (bool, error) {
+	statvfs := unix.Statvfs_t{}
+	if err := unix.Statvfs(path, &statvfs); err != nil {
+		return false, fmt.Errorf("unable to call statvfs(2) on %q: %w", path, err)
+	}
+	return statvfs.Flag&stRdonly != 0, nil
 }
 
 var kstatSplit = regexp.MustCompile(`[:\s]+`)

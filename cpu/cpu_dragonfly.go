@@ -97,8 +97,6 @@ func Info() ([]InfoStat, error) {
 }
 
 func InfoWithContext(_ context.Context) ([]InfoStat, error) {
-	const dmesgBoot = "/var/run/dmesg.boot"
-
 	c, err := parseDmesgBoot(dmesgBoot)
 	if err != nil {
 		return nil, err
@@ -166,8 +164,26 @@ func parseDmesgBoot(fileName string) (InfoStat, error) {
 	return c, nil
 }
 
-func CountsWithContext(_ context.Context, _ bool) (int, error) {
-	return runtime.NumCPU(), nil
+func CountsWithContext(_ context.Context, logical bool) (int, error) {
+	if logical {
+		return runtime.NumCPU(), nil
+	}
+	ncpu, err := unix.SysctlUint32("hw.ncpu")
+	if err != nil {
+		return 0, err
+	}
+	online := make([]int, 0, ncpu) // DragonFly can't take a CPU offline
+	topo := map[int]coreID{}
+	for i := 0; i < int(ncpu); i++ {
+		online = append(online, i)
+		// The kernel leaves these out where it could not detect them.
+		pkg, errPkg := unix.SysctlUint32(fmt.Sprintf("hw.cpu_topology.cpu%d.physical_id", i))
+		core, errCore := unix.SysctlUint32(fmt.Sprintf("hw.cpu_topology.cpu%d.core_id", i))
+		if errPkg == nil && errCore == nil {
+			topo[i] = coreID{pkg: int(pkg), core: int(core)}
+		}
+	}
+	return countCores(online, topo), nil
 }
 
 // cpuidFamilyModel decodes the family and model from a CPUID leaf 1

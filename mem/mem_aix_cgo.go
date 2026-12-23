@@ -35,6 +35,9 @@ func SwapDevicesWithContext(_ context.Context) ([]*SwapDevice, error) {
 	}
 	var ret []*SwapDevice
 	for _, p := range ps {
+		if p.Active == 0 {
+			continue // defined, but not in use, and not in SwapMemory's total
+		}
 		ret = append(ret, &SwapDevice{
 			Name:      p.Name,
 			UsedBytes: uint64(p.MBUsed) * 1024 * 1024,

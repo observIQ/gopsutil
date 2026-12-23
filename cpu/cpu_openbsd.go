@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
+	"strings"
 	"unsafe"
 
 	"github.com/tklauser/go-sysconf"
@@ -140,6 +142,27 @@ func InfoWithContext(_ context.Context) ([]InfoStat, error) {
 	return append(ret, c), nil
 }
 
-func CountsWithContext(_ context.Context, _ bool) (int, error) {
-	return runtime.NumCPU(), nil
+func CountsWithContext(ctx context.Context, logical bool) (int, error) {
+	if logical {
+		return runtime.NumCPU(), nil
+	}
+	// Lists the online CPUs only.
+	times, err := TimesWithContext(ctx, true)
+	if err != nil {
+		return 0, err
+	}
+	// With SMT off, the default, every online CPU is a core. Not every architecture has this sysctl.
+	if smt, err := unix.SysctlUint32("hw.smt"); err == nil && smt == 0 {
+		return len(times), nil
+	}
+	online := make([]int, 0, len(times))
+	for _, t := range times {
+		n, err := strconv.Atoi(strings.TrimPrefix(t.CPU, "cpu"))
+		if err != nil {
+			return 0, err
+		}
+		online = append(online, n)
+	}
+	lines, _ := common.ReadLines(dmesgBoot) // no file means no topology
+	return countCores(online, dmesgTopology(lines)), nil
 }
