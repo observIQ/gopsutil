@@ -73,9 +73,11 @@ func main() {
 	// sensors
 	report("sensors.Temperatures", func() (any, error) { return sensors.TemperaturesWithContext(ctx) })
 
-	// nfs (AIX-only; ErrNotImplementedError elsewhere)
+	// nfs (UNIX only; ErrNotImplementedError elsewhere)
 	report("nfs.ClientStats", func() (any, error) { return nfs.ClientStatsWithContext(ctx) })
 	report("nfs.ServerStats", func() (any, error) { return nfs.ServerStatsWithContext(ctx) })
+	report("nfs.RPCClientStats", func() (any, error) { return nfs.RPCClientStatsWithContext(ctx) })
+	report("nfs.RPCServerStats", func() (any, error) { return nfs.RPCServerStatsWithContext(ctx) })
 }
 
 // summary is a compact stand-in for results that would be too large to dump.
