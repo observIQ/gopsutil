@@ -6,6 +6,7 @@ package cpu
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"unsafe"
@@ -145,6 +146,51 @@ func cpuMhz() float64 {
 	return 0
 }
 
-func CountsWithContext(_ context.Context, _ bool) (int, error) {
-	return runtime.NumCPU(), nil
+func CountsWithContext(_ context.Context, logical bool) (int, error) {
+	if logical {
+		return runtime.NumCPU(), nil
+	}
+	ncpu, err := sysctlUint32("hw.ncpu")
+	if err != nil {
+		return 0, err
+	}
+	lines, _ := common.ReadLines(dmesgBoot) // no file means no topology
+	return countCores(onlineCPUs(int(ncpu)), dmesgTopology(lines)), nil
+}
+
+// cpuState is cpustate_t of cpuio.h.
+type cpuState struct {
+	ID        uint32
+	Online    uint8
+	Intr      uint8
+	_         [2]uint8
+	LastMod   int32
+	Name      [16]byte
+	LastModHi int32
+	IntrCnt   uint32
+	HwID      uint32
+	_         uint32
+}
+
+// onlineCPUs returns the CPUs that cpuctl(8) has not taken offline, or all of them if /dev/cpuctl can't
+// tell. Every user can open it for reading.
+func onlineCPUs(ncpu int) []int {
+	const iocCPUGetState = 0xc0000000 | uint(unsafe.Sizeof(cpuState{}))<<16 | 'c'<<8 | 1
+
+	online := make([]int, 0, ncpu)
+	f, err := os.Open("/dev/cpuctl")
+	if err == nil {
+		defer f.Close()
+	}
+	for i := 0; i < ncpu; i++ {
+		if f != nil {
+			st := cpuState{ID: uint32(i)}
+			_, _, errno := unix.Syscall(unix.SYS_IOCTL, f.Fd(), uintptr(iocCPUGetState), uintptr(unsafe.Pointer(&st)))
+			if errno == 0 && st.Online == 0 {
+				continue
+			}
+		}
+		online = append(online, i)
+	}
+	return online
 }

@@ -70,6 +70,9 @@ func SwapDevicesWithContext(_ context.Context) ([]*SwapDevice, error) {
 	ret := make([]*SwapDevice, 0, len(spaces))
 	for i := range spaces {
 		sp := &spaces[i]
+		if sp.Active == 0 {
+			continue // defined, but not in use, and not in SwapMemory's total
+		}
 		ret = append(ret, &SwapDevice{
 			Name:      common.CString(sp.Name[:]),
 			UsedBytes: uint64(sp.MBUsed) << 20,
