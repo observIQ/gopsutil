@@ -13,11 +13,12 @@ import (
 )
 
 const sunosKstatVM = "cpu:0:vm:as_fault\t63265\ncpu:0:vm:class\tmisc\ncpu:0:vm:maj_fault\t3\n" +
-	"cpu:0:vm:pgpgin\t48\ncpu:0:vm:pgpgout\t2\ncpu:0:vm:pgswapin\t5\ncpu:0:vm:pgswapout\t7\n" +
+	"cpu:0:vm:pgpgin\t48\ncpu:0:vm:pgpgout\t2\ncpu:0:vm:anonpgin\t5\ncpu:0:vm:anonpgout\t7\n" +
 	"cpu:0:vm:crtime\t23.955961358\n" +
 	"cpu:1:vm:as_fault\t100\ncpu:1:vm:maj_fault\t1\ncpu:1:vm:pgpgin\t2\ncpu:1:vm:pgpgout\t3\n" +
-	"cpu:1:vm:pgswapin\t1\ncpu:1:vm:pgswapout\t1\n" +
-	"cpu:1:sys:pgswapin\t99\n"
+	"cpu:1:vm:anonpgin\t1\ncpu:1:vm:anonpgout\t1\n" +
+	"cpu:1:vm:pgswapin\t99\ncpu:1:vm:pgswapout\t99\n" + // whole processes swapped out, not paging
+	"cpu:1:sys:anonpgin\t99\n"
 
 func TestParseSunOSKstatVM(t *testing.T) {
 	s, err := parseSunOSKstatVM(sunosKstatVM, 4096)

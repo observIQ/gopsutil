@@ -11,7 +11,7 @@ import (
 )
 
 func TestUVMSwapMemoryStat(t *testing.T) {
-	u := uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, pgSwapIn: 10, pgSwapOut: 20, faults: 12345}
+	u := uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, pgSwapIn: 10, pgSwapOut: 20, faults: 12345, majFaults: 15}
 	assert.Equal(t, &SwapMemoryStat{
 		Total:       4096000,
 		Used:        1024000,
@@ -20,6 +20,7 @@ func TestUVMSwapMemoryStat(t *testing.T) {
 		Sin:         40960,
 		Sout:        81920,
 		PgFault:     12345,
+		PgMajFault:  15,
 	}, u.swapMemoryStat())
 }
 
@@ -43,7 +44,7 @@ func TestUVMApplyToSwapOnlyAboveInUse(t *testing.T) {
 }
 
 func TestUVMSwapFromUvmexp(t *testing.T) {
-	u := &unix.Uvmexp{Pagesize: 4096, Swpages: 1000, Swpginuse: 250, Swpgonly: 200, Pgswapin: 10, Pgswapout: 20, Faults: 12345}
-	assert.Equal(t, uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, swOnly: 200, pgSwapIn: 10, pgSwapOut: 20, faults: 12345},
+	u := &unix.Uvmexp{Pagesize: 4096, Swpages: 1000, Swpginuse: 250, Swpgonly: 200, Pageins: 10, Pgswapout: 20, Faults: 12345, Fltget: 5}
+	assert.Equal(t, uvmSwap{pageSize: 4096, swPages: 1000, swInUse: 250, swOnly: 200, pgSwapIn: 10, pgSwapOut: 20, faults: 12345, majFaults: 15},
 		uvmSwapFromUvmexp(u))
 }

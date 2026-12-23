@@ -21,7 +21,7 @@ func useFakeMemory(t *testing.T) {
 	perfstatMemoryTotalStat = func() (*common.PerfstatMemoryTotal, error) {
 		return &common.PerfstatMemoryTotal{
 			RealTotal: 1048576, RealFree: 466719, RealInUse: 581857, RealAvail: 543420, VirtActive: 463068,
-			PgSpTotal: 2621440, PgSpFree: 2614864, PgSpIns: 132, PgSpOuts: 3026, PgIns: 5000, PgOuts: 7000,
+			PgSpTotal: 2621440, PgSpFree: 2614864, PgSpIns: 132, PgSpOuts: 3026, PgIns: 5000, PgOuts: 7000, PgExct: 9000,
 		}, nil
 	}
 	perfstatPagingSpaceStats = func() ([]common.PerfstatPagingSpace, error) {
@@ -62,6 +62,7 @@ func TestSwapMemoryWithContext_FromPerfstat(t *testing.T) {
 	assert.Equal(t, uint64(3026), s.Sout)
 	assert.Equal(t, uint64(5000), s.PgIn)
 	assert.Equal(t, uint64(7000), s.PgOut)
+	assert.Equal(t, uint64(9000), s.PgFault)
 }
 
 func TestSwapDevicesWithContext_FromPerfstat(t *testing.T) {
