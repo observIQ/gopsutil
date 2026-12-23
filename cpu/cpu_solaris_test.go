@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"testing"
 
@@ -143,4 +144,16 @@ func TestParseProcessorInfo(t *testing.T) {
 
 		require.Truef(t, reflect.DeepEqual(tc.expected, cpus), "Bad Processor Info\nExpected: %v\n   Actual: %v", tc.expected, cpus)
 	}
+}
+
+func TestCountsPhysical(t *testing.T) {
+	logical, err := Counts(true)
+	require.NoError(t, err)
+	require.Equal(t, runtime.NumCPU(), logical)
+
+	physical, err := Counts(false)
+	require.NoError(t, err)
+	require.Positive(t, physical)
+	require.LessOrEqual(t, physical, logical)
+	t.Logf("logical=%d physical=%d", logical, physical)
 }
