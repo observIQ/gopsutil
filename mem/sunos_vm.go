@@ -62,7 +62,8 @@ func sunosSwapDevices(ctx context.Context, run sunosRunner, swapPath string) ([]
 // parseSunOSKstatVM sums the per-CPU vm kstats from `kstat -p cpu::vm:` (illumos and
 // Solaris). The kernel counts swap and paging in pages; they are reported in bytes, as on
 // Linux and the BSDs. PgFault counts every address-space fault (as_fault); PgMajFault counts
-// the faults that needed I/O (maj_fault).
+// the faults that needed I/O (maj_fault). Anonymous pages are the ones paged to and from swap; pgswapin and
+// pgswapout only count whole processes swapped out.
 func parseSunOSKstatVM(out string, pageSize uint64) (*SwapMemoryStat, error) {
 	ret := &SwapMemoryStat{}
 	found := false
@@ -78,9 +79,9 @@ func parseSunOSKstatVM(out string, pageSize uint64) (*SwapMemoryStat, error) {
 		var dst *uint64
 		scale := pageSize
 		switch parts[3] {
-		case "pgswapin":
+		case "anonpgin":
 			dst = &ret.Sin
-		case "pgswapout":
+		case "anonpgout":
 			dst = &ret.Sout
 		case "pgpgin":
 			dst = &ret.PgIn

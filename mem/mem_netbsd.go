@@ -81,16 +81,19 @@ func SwapMemoryWithContext(_ context.Context) (*SwapMemoryStat, error) {
 	return uvmSwapFromUvmexp(uvmexp).swapMemoryStat(), nil
 }
 
-// uvmSwapFromUvmexp picks the swap and paging counters out of uvmexp.
+// uvmSwapFromUvmexp picks the swap and paging counters out of uvmexp. The kernel counts pages swapped in as
+// pageins, one page each, and always sets pgswapin to 0. A fault waits for a pager to read swap (pageins)
+// or a file (fltget).
 func uvmSwapFromUvmexp(u *unix.Uvmexp) uvmSwap {
 	return uvmSwap{
 		pageSize:  uint64(u.Pagesize),
 		swPages:   uint64(u.Swpages),
 		swInUse:   uint64(u.Swpginuse),
 		swOnly:    uint64(u.Swpgonly),
-		pgSwapIn:  uint64(u.Pgswapin),
+		pgSwapIn:  uint64(u.Pageins),
 		pgSwapOut: uint64(u.Pgswapout),
 		faults:    uint64(u.Faults),
+		majFaults: uint64(u.Pageins + u.Fltget),
 	}
 }
 

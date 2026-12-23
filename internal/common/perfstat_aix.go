@@ -196,7 +196,8 @@ type PerfstatMemoryTotal struct {
 	RealFree   uint64
 	_          [32 - 24]byte
 	RealInUse  uint64
-	_          [56 - 40]byte
+	_          [48 - 40]byte
+	PgExct     uint64 // page faults
 	PgIns      uint64
 	PgOuts     uint64
 	PgSpIns    uint64

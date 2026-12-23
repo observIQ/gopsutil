@@ -58,6 +58,7 @@ func SwapMemoryWithContext(_ context.Context) (*SwapMemoryStat, error) {
 		Sout:        m.PgSpOuts,
 		PgIn:        m.PgIns,
 		PgOut:       m.PgOuts,
+		PgFault:     m.PgExct,
 	}, nil
 }
 
