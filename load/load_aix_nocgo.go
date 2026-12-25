@@ -14,6 +14,7 @@ var (
 	perfstatCPUTotalStat = common.PerfstatCPUTotalStat
 	aixProcesses         = common.AIXProcesses
 	aixThreads           = common.AIXThreads
+	aixIdleProcess       = common.AIXIdleProcess
 )
 
 func AvgWithContext(_ context.Context) (*AvgStat, error) {
@@ -38,24 +39,22 @@ func MiscWithContext(_ context.Context) (*MiscStat, error) {
 		return nil, err
 	}
 
+	// Kernel processes are counted, as on Linux. PID 0 is not, since Linux does not list it and neither
+	// does the process package, which reports the same states as the ones counted here.
 	ret := &MiscStat{}
 	for i := range procs {
-		if procs[i].Flags&common.AIXProcKernel == 0 {
+		if procs[i].Pid != 0 {
 			ret.ProcsTotal++
 		}
 	}
-	running, blocked := map[int32]bool{}, map[int32]bool{}
-	for i := range threads {
-		th := &threads[i]
-		switch {
-		case th.Flags&common.AIXThreadKernel != 0:
-		case th.State == common.AIXThreadRunnable:
-			running[th.Pid] = true
-		case th.State == common.AIXThreadSleeping && common.AIXVMMWait(th.WaitType):
-			blocked[th.Pid] = true
+	for _, state := range common.AIXProcessStates(procs, threads, aixIdleProcess) {
+		switch state {
+		case "R":
+			ret.ProcsRunning++
+		case "D":
+			ret.ProcsBlocked++
 		}
 	}
-	ret.ProcsRunning, ret.ProcsBlocked = len(running), len(blocked)
 
 	// Cumulative since-boot counters.
 	t, err := perfstatCPUTotalStat()

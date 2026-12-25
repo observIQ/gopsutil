@@ -24,6 +24,7 @@ import (
 //go:cgo_import_dynamic libperfstat_pagingspace perfstat_pagingspace "libperfstat.a/shr_64.o"
 //go:cgo_import_dynamic libperfstat_partition_total perfstat_partition_total "libperfstat.a/shr_64.o"
 //go:cgo_import_dynamic libc_mntctl mntctl "libc.a/shr_64.o"
+//go:cgo_import_dynamic libc_getargs getargs "libc.a/shr_64.o"
 //go:cgo_import_dynamic libc_getevars getevars "libc.a/shr_64.o"
 //go:cgo_import_dynamic libc_getprocs64 getprocs64 "libc.a/shr_64.o"
 //go:cgo_import_dynamic libc_getthrds64 getthrds64 "libc.a/shr_64.o"
@@ -36,6 +37,7 @@ import (
 //go:linkname libperfstat_pagingspace libperfstat_pagingspace
 //go:linkname libperfstat_partition_total libperfstat_partition_total
 //go:linkname libc_mntctl libc_mntctl
+//go:linkname libc_getargs libc_getargs
 //go:linkname libc_getevars libc_getevars
 //go:linkname libc_getprocs64 libc_getprocs64
 //go:linkname libc_getthrds64 libc_getthrds64
@@ -44,7 +46,7 @@ type libFunc uintptr
 
 //nolint:revive // names must match the linkname symbols
 var libperfstat_cpu, libperfstat_cpu_total, libperfstat_disk, libperfstat_netinterface,
-	libperfstat_memory_total, libperfstat_pagingspace, libperfstat_partition_total, libc_mntctl, libc_getevars, libc_getprocs64, libc_getthrds64 libFunc
+	libperfstat_memory_total, libperfstat_pagingspace, libperfstat_partition_total, libc_mntctl, libc_getargs, libc_getevars, libc_getprocs64, libc_getthrds64 libFunc
 
 // Implemented in the runtime (syscall/syscall_aix.go), reached through asm_aix_ppc64.s.
 func syscall6(trap, nargs, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err syscall.Errno)
@@ -321,8 +323,39 @@ func parseVmounts(buf []byte, n int) []AIXMount {
 	return ret
 }
 
+// AIXRusage is the part of trusage64 from sys/resource.h that gopsutil reads. The header
+// says timeval, but procentry64 and thrdentry64 hold nanoseconds, as /proc/<pid>/status does.
+type AIXRusage struct {
+	UserSec           int64
+	UserNsec          int32
+	_                 [4]byte
+	SysSec            int64
+	SysNsec           int32
+	_                 [4]byte
+	_                 [128 - 32]byte
+	VoluntarySwitch   int64
+	InvoluntarySwitch int64
+}
+
+// User returns the user CPU time in seconds.
+func (r *AIXRusage) User() float64 { return float64(r.UserSec) + float64(r.UserNsec)/1e9 }
+
+// System returns the system CPU time in seconds.
+func (r *AIXRusage) System() float64 { return float64(r.SysSec) + float64(r.SysNsec)/1e9 }
+
+// AIXLimit is struct rlimit64 from sys/resource.h.
+type AIXLimit struct {
+	Soft uint64
+	Hard uint64
+}
+
+// AIXLimitInfinity is RLIM64_INFINITY from sys/resource.h.
+const AIXLimitInfinity = 1<<63 - 1
+
 // AIXProcess is the part of procentry64 from procinfo.h that gopsutil reads through
-// getprocs64. Offsets and the 5024-byte size were checked with gcc on AIX 7.2 and 7.3.
+// getprocs64, which gives every user the same values for every process. The size and the offsets
+// of State, Flags, MajFlt and IOChars were checked with gcc on AIX 7.2 and 7.3. The others were
+// checked there against /proc/<pid>/status, the sums over the threads and lsuser.
 type AIXProcess struct {
 	Pid     int32
 	_       [52 - 4]byte
@@ -330,13 +363,21 @@ type AIXProcess struct {
 	Flags   uint32
 	_       [144 - 60]byte
 	MajFlt  int64
-	_       [1504 - 152]byte
+	MinFlt  int64
+	_       [1216 - 160]byte
+	Rusage  AIXRusage
+	_       [1504 - 1360]byte
 	IOChars int64
-	_       [5024 - 1512]byte
+	_       [1528 - 1512]byte
+	Limits  [10]AIXLimit // indexed by RLIMIT_*
+	_       [4816 - 1688]byte
+	SigPend uint64 // pending signals 1 to 64
+	_       [5024 - 4824]byte
 }
 
 // AIXThread is the part of thrdentry64 from procinfo.h that gopsutil reads through
-// getthrds64. Offsets and the 424-byte size were checked with gcc on AIX 7.2 and 7.3.
+// getthrds64. The size and the offsets up to WaitType were checked with gcc on AIX 7.2 and
+// 7.3, and Rusage against the totals of the process.
 type AIXThread struct {
 	Tid      uint64
 	Pid      int32
@@ -345,7 +386,9 @@ type AIXThread struct {
 	Flags    uint32
 	_        [32 - 28]byte
 	WaitType uint32
-	_        [424 - 36]byte
+	_        [248 - 36]byte
+	Rusage   AIXRusage
+	_        [424 - 392]byte
 }
 
 // Process and thread flags and states from sys/proc.h and sys/thread.h.
@@ -423,6 +466,22 @@ func AIXProcessEnv(pid int32) ([]string, error) {
 			return []string{}, nil
 		}
 		return strings.Split(string(buf[:end]), "\x00"), nil
+	}
+}
+
+// AIXProcessArgs reads a process's arguments through getargs, which works for the
+// processes of other users too. Empty arguments are left out.
+func AIXProcessArgs(pid int32) ([]string, error) {
+	pe := &AIXProcess{Pid: pid} // getargs takes a procentry64 naming the process
+	for size := 16 << 10; ; size *= 2 {
+		buf := make([]byte, size)
+		if _, err := callLib(&libc_getargs, 4, uintptr(unsafe.Pointer(pe)), unsafe.Sizeof(*pe), uintptr(unsafe.Pointer(&buf[0])), uintptr(size), 0, 0); err != nil {
+			return nil, err
+		}
+		if !bytes.HasSuffix(buf, []byte{0, 0}) && size < 4<<20 {
+			continue // truncated; retry with a larger buffer
+		}
+		return strings.FieldsFunc(string(buf), func(r rune) bool { return r == 0 }), nil
 	}
 }
 
