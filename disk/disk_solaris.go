@@ -7,13 +7,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -97,118 +94,20 @@ func statvfsReadOnly(path string) (bool, error) {
 	return statvfs.Flag&stRdonly != 0, nil
 }
 
-var kstatSplit = regexp.MustCompile(`[:\s]+`)
-
 func IOCountersWithContext(ctx context.Context, names ...string) (map[string]IOCountersStat, error) {
-	var issolaris bool
-	if runtime.GOOS == "illumos" {
-		issolaris = false
-	} else {
-		issolaris = true
-	}
 	// check disks instead of zfs pools
-	filterstr := "/[^zfs]/:::/^nread$|^nwritten$|^reads$|^writes$|^rtime$|^wtime$/"
+	filterstr := "/[^zfs]/:::/^nread$|^nwritten$|^reads$|^writes$|^rtime$|^wlentime$|^rlentime$|^wcnt$|^rcnt$/"
 	kstatSysOut, err := invoke.CommandWithContext(ctx, "kstat", "-c", "disk", "-p", filterstr)
 	if err != nil {
 		return nil, fmt.Errorf("cannot execute kstat: %w", err)
 	}
-	lines := strings.Split(strings.TrimSpace(string(kstatSysOut)), "\n")
-	if len(lines) == 0 {
-		return nil, errors.New("no disk class found")
-	}
-	dnamearr := make(map[string]string)
-	nreadarr := make(map[string]uint64)
-	nwrittenarr := make(map[string]uint64)
-	readsarr := make(map[string]uint64)
-	writesarr := make(map[string]uint64)
-	rtimearr := make(map[string]uint64)
-	wtimearr := make(map[string]uint64)
 
 	// in case the name is "/dev/sda1", then convert to "sda1"
 	for i, name := range names {
 		names[i] = filepath.Base(name)
 	}
 
-	for _, line := range lines {
-		fields := kstatSplit.Split(line, -1)
-		if len(fields) == 0 {
-			continue
-		}
-		moduleName := fields[0]
-		instance := fields[1]
-		dname := fields[2]
-
-		if len(names) > 0 && !common.StringsHas(names, dname) {
-			continue
-		}
-		dnamearr[moduleName+instance] = dname
-		// fields[3] is the statistic label, fields[4] is the value
-		switch fields[3] {
-		case "nread":
-			nreadarr[moduleName+instance], err = strconv.ParseUint(fields[4], 10, 64)
-			if err != nil {
-				return nil, err
-			}
-		case "nwritten":
-			nwrittenarr[moduleName+instance], err = strconv.ParseUint(fields[4], 10, 64)
-			if err != nil {
-				return nil, err
-			}
-		case "reads":
-			readsarr[moduleName+instance], err = strconv.ParseUint(fields[4], 10, 64)
-			if err != nil {
-				return nil, err
-			}
-		case "writes":
-			writesarr[moduleName+instance], err = strconv.ParseUint(fields[4], 10, 64)
-			if err != nil {
-				return nil, err
-			}
-		case "rtime":
-			if issolaris {
-				// from sec to milli secs
-				var frtime float64
-				frtime, err = strconv.ParseFloat(fields[4], 64)
-				rtimearr[moduleName+instance] = uint64(frtime * 1000)
-			} else {
-				// from nano to milli secs
-				rtimearr[moduleName+instance], err = strconv.ParseUint(fields[4], 10, 64)
-				rtimearr[moduleName+instance] = rtimearr[moduleName+instance] / 1000 / 1000
-			}
-			if err != nil {
-				return nil, err
-			}
-		case "wtime":
-			if issolaris {
-				// from sec to milli secs
-				var fwtime float64
-				fwtime, err = strconv.ParseFloat(fields[4], 64)
-				wtimearr[moduleName+instance] = uint64(fwtime * 1000)
-			} else {
-				// from nano to milli secs
-				wtimearr[moduleName+instance], err = strconv.ParseUint(fields[4], 10, 64)
-				wtimearr[moduleName+instance] = wtimearr[moduleName+instance] / 1000 / 1000
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	ret := make(map[string]IOCountersStat, 0)
-	for k := range dnamearr {
-		d := IOCountersStat{
-			Name:       dnamearr[k],
-			ReadBytes:  nreadarr[k],
-			WriteBytes: nwrittenarr[k],
-			ReadCount:  readsarr[k],
-			WriteCount: writesarr[k],
-			ReadTime:   rtimearr[k],
-			WriteTime:  wtimearr[k],
-		}
-		ret[d.Name] = d
-	}
-	return ret, nil
+	return sunosIOCounters(string(kstatSysOut), runtime.GOOS != "illumos", names)
 }
 
 func UsageWithContext(_ context.Context, path string) (*UsageStat, error) {
