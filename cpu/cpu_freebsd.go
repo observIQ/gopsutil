@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -130,6 +131,10 @@ func InfoWithContext(_ context.Context) ([]InfoStat, error) {
 func parseDmesgBoot(fileName string) (InfoStat, int, error) {
 	c := InfoStat{}
 	lines, err := common.ReadLines(fileName)
+	if errors.Is(err, fs.ErrPermission) {
+		// HardenedBSD shows the boot messages to root only. The rest comes from sysctl.
+		return c, 1, nil
+	}
 	if err != nil {
 		return c, 0, fmt.Errorf("could not read %s: %w", fileName, err)
 	}
