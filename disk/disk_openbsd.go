@@ -13,25 +13,31 @@ import (
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
+// getfsstat is swapped in tests.
+var getfsstat = unix.Getfsstat
+
 func PartitionsWithContext(_ context.Context, _ bool) ([]PartitionStat, error) {
 	var ret []PartitionStat
 
 	// get length
-	count, err := unix.Getfsstat(nil, unix.MNT_WAIT)
+	count, err := getfsstat(nil, unix.MNT_WAIT)
 	if err != nil {
 		return ret, err
 	}
 
 	fs := make([]unix.Statfs_t, count)
-	if _, err = unix.Getfsstat(fs, unix.MNT_WAIT); err != nil {
+	n, err := getfsstat(fs, unix.MNT_WAIT)
+	if err != nil {
 		return ret, err
 	}
+	// Fewer than counted when a file system was unmounted in between.
+	fs = fs[:min(n, len(fs))]
 
 	for i := range fs {
 		stat := &fs[i]
 		opts := []string{"rw"}
 		if stat.F_flags&unix.MNT_RDONLY != 0 {
-			opts = []string{"rw"}
+			opts = []string{"ro"}
 		}
 		if stat.F_flags&unix.MNT_SYNCHRONOUS != 0 {
 			opts = append(opts, "sync")
