@@ -103,3 +103,33 @@ func TestVirtualMemoryFreeBSDSwap(t *testing.T) {
 	assert.Equal(t, uint64(4096000), v.SwapTotal)
 	assert.Equal(t, uint64(3072000), v.SwapFree)
 }
+
+// kern.osreldate can't tell which counters the kernel has: MidnightBSD 4.1, built from FreeBSD 13, reports
+// its own 401004. Kernels with the laundry queue keep v_cache_count as a dummy that is always 0.
+func TestVirtualMemoryFreeBSDLaundry(t *testing.T) {
+	values := freeBSDSysctls()
+	values["kern.osreldate"] = 401004
+	values["vm.stats.vm.v_cache_count"] = 0
+	values["vm.stats.vm.v_laundry_count"] = 50
+	fakeFreeBSDSysctls(t, values, nil)
+
+	v, err := VirtualMemory()
+	require.NoError(t, err)
+	assert.Equal(t, uint64(50*4096), v.Laundry)
+	assert.Equal(t, uint64((100+300+50)*4096), v.Available)
+}
+
+// FreeBSD before 11.1 has the cache queue instead
+func TestVirtualMemoryFreeBSDCache(t *testing.T) {
+	values := freeBSDSysctls()
+	delete(values, "vm.stats.vm.v_laundry_count")
+	values["kern.osreldate"] = 1003000
+	values["vm.stats.vm.v_cache_count"] = 60
+	fakeFreeBSDSysctls(t, values, nil)
+
+	v, err := VirtualMemory()
+	require.NoError(t, err)
+	assert.Equal(t, uint64(60*4096), v.Cached)
+	assert.Zero(t, v.Laundry)
+	assert.Equal(t, uint64((100+300+60)*4096), v.Available)
+}
