@@ -3,6 +3,8 @@ package cpu
 
 import (
 	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -35,6 +37,24 @@ func TestParseDmesgBoot(t *testing.T) {
 		assert.Equalf(t, v.Cores, tt.cores, "parseDmesgBoot wrong core(%s), %v", tt.file, err)
 		assert.Truef(t, common.StringsContains(v.Flags, "fpu"), "parseDmesgBoot fail to parse features(%s), %v", tt.file, err)
 	}
+}
+
+// HardenedBSD writes dmesg.boot with mode 0600.
+func TestParseDmesgBootUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	file := filepath.Join(t.TempDir(), "dmesg.boot")
+	require.NoError(t, os.WriteFile(file, []byte("FreeBSD/SMP: 2 package(s) x 4 core(s)\n"), 0o000))
+	v, num, err := parseDmesgBoot(file)
+	require.NoError(t, err)
+	assert.Equal(t, InfoStat{}, v)
+	assert.Equal(t, 1, num)
+}
+
+func TestParseDmesgBootMissing(t *testing.T) {
+	_, _, err := parseDmesgBoot(filepath.Join(t.TempDir(), "dmesg.boot"))
+	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
 func TestCPUMhz(t *testing.T) {
