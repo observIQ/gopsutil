@@ -5,8 +5,12 @@ package common
 
 import (
 	"os"
+	"os/exec"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
@@ -81,13 +85,22 @@ func TestPerfstatLayouts(t *testing.T) {
 	assert.Equal(t, uintptr(52), unsafe.Offsetof(AIXProcess{}.State))
 	assert.Equal(t, uintptr(56), unsafe.Offsetof(AIXProcess{}.Flags))
 	assert.Equal(t, uintptr(144), unsafe.Offsetof(AIXProcess{}.MajFlt))
+	assert.Equal(t, uintptr(152), unsafe.Offsetof(AIXProcess{}.MinFlt))
+	assert.Equal(t, uintptr(1216), unsafe.Offsetof(AIXProcess{}.Rusage))
 	assert.Equal(t, uintptr(1504), unsafe.Offsetof(AIXProcess{}.IOChars))
+	assert.Equal(t, uintptr(1528), unsafe.Offsetof(AIXProcess{}.Limits))
+	assert.Equal(t, uintptr(4816), unsafe.Offsetof(AIXProcess{}.SigPend))
 
 	assert.Equal(t, uintptr(424), unsafe.Sizeof(AIXThread{}))
 	assert.Equal(t, uintptr(8), unsafe.Offsetof(AIXThread{}.Pid))
 	assert.Equal(t, uintptr(20), unsafe.Offsetof(AIXThread{}.State))
 	assert.Equal(t, uintptr(24), unsafe.Offsetof(AIXThread{}.Flags))
 	assert.Equal(t, uintptr(32), unsafe.Offsetof(AIXThread{}.WaitType))
+	assert.Equal(t, uintptr(248), unsafe.Offsetof(AIXThread{}.Rusage))
+
+	assert.Equal(t, uintptr(144), unsafe.Sizeof(AIXRusage{}))
+	assert.Equal(t, uintptr(16), unsafe.Offsetof(AIXRusage{}.SysSec))
+	assert.Equal(t, uintptr(128), unsafe.Offsetof(AIXRusage{}.VoluntarySwitch))
 }
 
 func TestPerfstatCPUStats_Live(t *testing.T) {
@@ -161,6 +174,62 @@ func TestAIXMounts_Live(t *testing.T) {
 	assert.Equal(t, "/dev/hd4", mounts[i].Object)
 	assert.Equal(t, int32(0), mounts[i].GfsType, "jfs2")
 	assert.Contains(t, mounts[i].Args, "rw")
+}
+
+// The usage in the process table must match getrusage calls before and after it.
+func TestAIXProcessRusage_Live(t *testing.T) {
+	seconds := func(tv syscall.Timeval) float64 { return float64(tv.Sec) + float64(tv.Usec)/1e6 }
+	var before, after syscall.Rusage
+	for seconds(before.Utime) < 0.2 {
+		require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &before))
+	}
+	procs, err := AIXProcesses()
+	require.NoError(t, err)
+	require.NoError(t, syscall.Getrusage(syscall.RUSAGE_SELF, &after))
+
+	i := slices.IndexFunc(procs, func(p AIXProcess) bool { return p.Pid == int32(os.Getpid()) })
+	require.GreaterOrEqual(t, i, 0)
+	// The time of a running thread may be added late, so allow for a few clock ticks.
+	const slack = 5.0 / AIXClockTicks
+	assert.InDelta(t, seconds(before.Utime), procs[i].Rusage.User(), seconds(after.Utime)-seconds(before.Utime)+slack)
+	assert.InDelta(t, seconds(before.Stime), procs[i].Rusage.System(), seconds(after.Stime)-seconds(before.Stime)+slack)
+	assert.LessOrEqual(t, procs[i].Rusage.VoluntarySwitch, after.Nvcsw)
+	assert.LessOrEqual(t, procs[i].Rusage.InvoluntarySwitch, after.Nivcsw)
+	assert.Positive(t, procs[i].Rusage.VoluntarySwitch+procs[i].Rusage.InvoluntarySwitch)
+
+	var limit syscall.Rlimit
+	require.NoError(t, syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit))
+	assert.Equal(t, AIXLimit{Soft: limit.Cur, Hard: limit.Max}, procs[i].Limits[syscall.RLIMIT_NOFILE])
+}
+
+func TestAIXProcessArgs_Live(t *testing.T) {
+	args, err := AIXProcessArgs(int32(os.Getpid()))
+	require.NoError(t, err)
+	assert.Equal(t, os.Args, args)
+
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/sleep", "60")
+	// More than the first buffer holds
+	//nolint:gosec // fixed arguments
+	long := exec.CommandContext(t.Context(), "/usr/bin/perl", "-e", "sleep 60", "two words", strings.Repeat("x", 20000))
+	for _, c := range []*exec.Cmd{cmd, long} {
+		require.NoError(t, c.Start())
+		t.Cleanup(func() {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+		})
+		// The arguments are empty for a moment while the child starts
+		assert.Eventually(t, func() bool {
+			args, err = AIXProcessArgs(int32(c.Process.Pid))
+			return err == nil && len(args) > 0
+		}, 10*time.Second, 10*time.Millisecond)
+		require.NoError(t, err)
+		assert.Equal(t, c.Args, args)
+	}
+
+	// Every user can read the arguments of every process
+	args, err = AIXProcessArgs(1)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/etc/init"}, args)
 }
 
 func TestAIXProcessEnv_Live(t *testing.T) {

@@ -4,19 +4,24 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
@@ -420,8 +425,9 @@ func TestIOCountersWithContext(t *testing.T) {
 
 // procTableFake stands in for getprocs64 and counts how often the table is read.
 type procTableFake struct {
-	tables [][]common.AIXProcess // successive reads; the last one repeats
-	calls  int
+	threads []common.AIXThread
+	tables  [][]common.AIXProcess // successive reads; the last one repeats
+	calls   int
 }
 
 func (f *procTableFake) read() ([]common.AIXProcess, error) {
@@ -444,12 +450,65 @@ func (n noExecInvoker) CommandWithContext(_ context.Context, name string, arg ..
 // useProcTableFake swaps in a fake process table and clock, forbids commands, and clears the shared snapshot.
 func useProcTableFake(t *testing.T, f *procTableFake) *time.Time {
 	t.Helper()
-	origProcs, origNow, origInvoke := aixProcesses, aixNow, invoke
+	origProcs, origThreads, origIdle, origNow, origInvoke := aixProcesses, aixThreads, aixIdleProcess, aixNow, invoke
 	now := time.Unix(1000, 0)
 	aixProcesses, aixNow, invoke = f.read, func() time.Time { return now }, noExecInvoker{t}
+	aixThreads = func() ([]common.AIXThread, error) { return f.threads, nil }
+	aixIdleProcess = func(pid int32) bool { return pid == 260 }
 	resetAIXPS()
-	t.Cleanup(func() { aixProcesses, aixNow, invoke = origProcs, origNow, origInvoke; resetAIXPS() })
+	t.Cleanup(func() {
+		aixProcesses, aixThreads, aixIdleProcess, aixNow, invoke = origProcs, origThreads, origIdle, origNow, origInvoke
+		resetAIXPS()
+	})
 	return &now
+}
+
+// Only root can read /proc/<pid>/status of another user, so the status comes from the process table.
+func TestStatusWithContext_FromSnapshot(t *testing.T) {
+	const active = 7 // SACTIVE
+	f := &procTableFake{
+		tables: [][]common.AIXProcess{{
+			{Pid: 1, State: active},
+			{Pid: 42, State: active},
+			{Pid: 50, State: 5},
+			{Pid: 260, State: active, Flags: common.AIXProcKernel},
+			{Pid: 300, State: active, Flags: common.AIXProcKernel},
+		}},
+		threads: []common.AIXThread{
+			{Pid: 1, State: common.AIXThreadSleeping, WaitType: 1},
+			{Pid: 42, State: common.AIXThreadRunnable},
+			{Pid: 260, State: common.AIXThreadRunnable},
+			{Pid: 300, State: common.AIXThreadSleeping, WaitType: 1},
+		},
+	}
+	useProcTableFake(t, f)
+
+	for pid, want := range map[int32]string{1: Sleep, 42: Running, 50: Zombie, 260: Idle, 300: Sleep} {
+		got, err := (&Process{Pid: pid}).StatusWithContext(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, []string{want}, got, "pid %d", pid)
+	}
+	assert.Equal(t, 1, f.calls, "the status of every process should come from one read")
+
+	_, err := (&Process{Pid: 99}).StatusWithContext(context.Background())
+	require.ErrorIs(t, err, ErrorProcessNotRunning)
+}
+
+// Every process must have a status, whoever runs the test. A process can end while the test runs.
+func TestStatusWithContext_Live(t *testing.T) {
+	procs, err := Processes()
+	require.NoError(t, err)
+	for _, p := range procs {
+		status, err := p.Status()
+		if errors.Is(err, ErrorProcessNotRunning) {
+			continue
+		}
+		require.NoError(t, err)
+		assert.NotEqual(t, []string{UnknownState}, status, "pid %d", p.Pid)
+	}
+	status, err := (&Process{Pid: 1}).Status()
+	require.NoError(t, err)
+	assert.Equal(t, []string{Sleep}, status, "init waits for its children")
 }
 
 func TestIOCountersWithContext_WithoutWLM(t *testing.T) {
@@ -556,6 +615,276 @@ func TestTimesWithContext_SharesSnapshot(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Equal(t, 1, f.calls, "times, ppid, and disk I/O for every process should share one read")
+}
+
+// useStatusError makes every read of /proc/<pid>/status fail with errno.
+func useStatusError(t *testing.T, errno syscall.Errno) {
+	t.Helper()
+	orig := aixReadStatus
+	aixReadStatus = func(context.Context, int32) (*AIXStat, error) {
+		return nil, &os.PathError{Op: "open", Path: "status", Err: errno}
+	}
+	t.Cleanup(func() { aixReadStatus = orig })
+}
+
+// useProcessArgs makes getargs return args and err for every process.
+func useProcessArgs(t *testing.T, args []string, err error) {
+	t.Helper()
+	orig := aixProcessArgs
+	aixProcessArgs = func(int32) ([]string, error) { return args, err }
+	t.Cleanup(func() { aixProcessArgs = orig })
+}
+
+// processValues are the values that every user must get for every process.
+type processValues struct {
+	ppid, children, threads int32
+	uids, gids              []uint32
+	created                 int64
+	pending                 uint64
+	faults                  PageFaultsStat
+}
+
+func readProcessValues(t *testing.T) (v processValues) {
+	t.Helper()
+	ctx := context.Background()
+	p := &Process{Pid: fixturePID}
+	var err error
+	v.ppid, err = p.PpidWithContext(ctx)
+	require.NoError(t, err)
+	v.children, err = readPpidFromStatus(ctx, fixturePID)
+	require.NoError(t, err)
+	v.threads, err = p.NumThreadsWithContext(ctx)
+	require.NoError(t, err)
+	v.uids, err = p.UidsWithContext(ctx)
+	require.NoError(t, err)
+	v.gids, err = p.GidsWithContext(ctx)
+	require.NoError(t, err)
+	v.created, err = p.createTimeWithContext(ctx)
+	require.NoError(t, err)
+	signals, err := p.SignalsPendingWithContext(ctx)
+	require.NoError(t, err)
+	v.pending = signals.PendingProcess
+	faults, err := p.PageFaultsWithContext(ctx)
+	require.NoError(t, err)
+	v.faults = *faults
+	return v
+}
+
+// Only root can read the status file of another user's process. psinfo and the process table are open to all.
+func TestProcess_StatusOfAnotherUser(t *testing.T) {
+	t.Setenv("HOST_PROC", "testdata/aix")
+	pr := common.AIXProcess{
+		Pid: fixturePID, MajFlt: 3, MinFlt: 700,
+		Rusage: common.AIXRusage{UserSec: 97, UserNsec: 250_000_000, SysSec: 2, SysNsec: 39_881_371},
+	}
+	useProcTableFake(t, &procTableFake{tables: [][]common.AIXProcess{{pr}}})
+	want := readProcessValues(t)
+	require.NotEmpty(t, want.uids)
+	assert.Equal(t, PageFaultsStat{MajorFaults: 3, MinorFaults: 700}, want.faults)
+
+	useStatusError(t, syscall.EACCES)
+	assert.Equal(t, want, readProcessValues(t))
+	p := &Process{Pid: fixturePID}
+	times, err := p.Times()
+	require.NoError(t, err)
+	assert.InDelta(t, 97.25, times.User, 1e-9)
+	assert.InDelta(t, 2.039881371, times.System, 1e-9)
+
+	pr.SigPend = 0x100
+	useProcTableFake(t, &procTableFake{tables: [][]common.AIXProcess{{pr}}})
+	signals, err := p.SignalsPendingWithContext(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, uint64(0x100), signals.PendingProcess)
+}
+
+func TestProcess_StatusReadError(t *testing.T) {
+	t.Setenv("HOST_PROC", "testdata/aix")
+	useProcTableFake(t, &procTableFake{tables: [][]common.AIXProcess{{{Pid: fixturePID}}}})
+	useStatusError(t, syscall.EIO)
+	p := &Process{Pid: fixturePID}
+	_, err := p.Times()
+	require.ErrorIs(t, err, syscall.EIO)
+	_, err = p.Uids()
+	require.ErrorIs(t, err, syscall.EIO)
+	_, err = p.SignalsPendingWithContext(context.Background())
+	require.ErrorIs(t, err, syscall.EIO)
+}
+
+// A zombie has no status file, but the process table keeps its CPU times.
+func TestTimesWithContext_Zombie(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/perl", "-e", "1 while (times)[0] < 0.5")
+	require.NoError(t, cmd.Start())
+	p := &Process{Pid: int32(cmd.Process.Pid)}
+	assert.Eventually(t, func() bool {
+		status, err := p.Status()
+		return err == nil && status[0] == Zombie
+	}, 30*time.Second, 100*time.Millisecond)
+	resetAIXPS()
+	times, err := p.Times()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Wait())
+	assert.InDelta(t, cmd.ProcessState.UserTime().Seconds(), times.User, 0.02)
+	assert.InDelta(t, cmd.ProcessState.SystemTime().Seconds(), times.System, 0.02)
+}
+
+func TestThreadsAndContextSwitches_FromSnapshot(t *testing.T) {
+	f := &procTableFake{
+		tables: [][]common.AIXProcess{{{Pid: 42, Rusage: common.AIXRusage{VoluntarySwitch: 30, InvoluntarySwitch: 7}}}},
+		threads: []common.AIXThread{
+			{Tid: 101, Pid: 42, Rusage: common.AIXRusage{UserSec: 1, VoluntarySwitch: 10, InvoluntarySwitch: 5}},
+			{Tid: 103, Pid: 42, Rusage: common.AIXRusage{SysSec: 2, VoluntarySwitch: 20, InvoluntarySwitch: 2}},
+			{Tid: 105, Pid: 44},
+		},
+	}
+	useProcTableFake(t, f)
+	ctx := context.Background()
+
+	threads, err := (&Process{Pid: 42}).ThreadsWithContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[int32]*cpu.TimesStat{
+		101: {CPU: "cpu", User: 1},
+		103: {CPU: "cpu", System: 2},
+	}, threads)
+
+	for id, want := range map[int32]NumCtxSwitchesStat{
+		42:  {Voluntary: 30, Involuntary: 7},
+		101: {Voluntary: 10, Involuntary: 5},
+		103: {Voluntary: 20, Involuntary: 2},
+	} {
+		got, err := (&Process{Pid: id}).NumCtxSwitchesWithContext(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, want, *got, "id %d", id)
+	}
+	assert.Equal(t, 1, f.calls, "the threads of every process should come from one read")
+
+	_, err = (&Process{Pid: 99}).NumCtxSwitchesWithContext(ctx)
+	require.ErrorIs(t, err, ErrorProcessNotRunning)
+	_, err = (&Process{Pid: 99}).ThreadsWithContext(ctx)
+	require.ErrorIs(t, err, ErrorProcessNotRunning)
+}
+
+// psinfo cuts the arguments at 80 bytes, and the fixtures have no address space to read.
+func TestCmdline_FromGetargs(t *testing.T) {
+	t.Setenv("HOST_PROC", "testdata/aix")
+	args := []string{"/opt/tool", strings.Repeat("a", 100), "two words"}
+	useProcessArgs(t, args, nil)
+	p := &Process{Pid: fixturePID}
+	got, err := p.Cmdline()
+	require.NoError(t, err)
+	assert.Equal(t, strings.Join(args, " "), got)
+	slice, err := p.CmdlineSlice()
+	require.NoError(t, err)
+	assert.Equal(t, args, slice)
+
+	useProcessArgs(t, nil, syscall.EPERM)
+	got, err = p.Cmdline()
+	require.NoError(t, err)
+	assert.NotEmpty(t, got, "psinfo still has the start of the arguments")
+}
+
+// Kernel processes have no arguments, and asking for them costs time on every scrape.
+func TestCmdline_NoGetargsForKernelProcesses(t *testing.T) {
+	const argcOffset = 148 // pr_argc in psinfo
+	b, err := os.ReadFile(fmt.Sprintf("testdata/aix/%d/psinfo", fixturePID))
+	require.NoError(t, err)
+	clear(b[argcOffset : argcOffset+4])
+	proc := t.TempDir()
+	require.NoError(t, os.MkdirAll(fmt.Sprintf("%s/%d", proc, fixturePID), 0o755))
+	require.NoError(t, os.WriteFile(fmt.Sprintf("%s/%d/psinfo", proc, fixturePID), b, 0o600)) //nolint:gosec // a fixture under t.TempDir
+	t.Setenv("HOST_PROC", proc)
+	orig := aixProcessArgs
+	t.Cleanup(func() { aixProcessArgs = orig })
+	aixProcessArgs = func(pid int32) ([]string, error) {
+		t.Errorf("unexpected getargs for pid %d", pid)
+		return nil, errors.New("no getargs in this test")
+	}
+
+	p := &Process{Pid: fixturePID}
+	_, err = p.Cmdline()
+	require.NoError(t, err)
+	_, err = p.CmdlineSlice()
+	require.NoError(t, err)
+	_, err = p.Name()
+	require.NoError(t, err)
+}
+
+// As on Linux, the arguments complete a name that fills the kernel's field. Other names stay as they are.
+func TestName_CompletedFromGetargs(t *testing.T) {
+	const fnameOffset, fnameSize = 168, 16 // pr_fname in psinfo
+	psinfo, err := os.ReadFile(fmt.Sprintf("testdata/aix/%d/psinfo", fixturePID))
+	require.NoError(t, err)
+	for _, tt := range []struct{ fname, arg0, want string }{
+		{"IBM.MgmtDomainRM", "/opt/rsct/bin/IBM.MgmtDomainRMd", "IBM.MgmtDomainRMd"},
+		{"IBM.MgmtDomainRM", "other", "IBM.MgmtDomainRM"},
+		{"sendmail", "sendmail: accepting connections", "sendmail"},
+	} {
+		b := bytes.Clone(psinfo)
+		clear(b[fnameOffset : fnameOffset+fnameSize])
+		copy(b[fnameOffset:fnameOffset+fnameSize], tt.fname)
+		proc := t.TempDir()
+		require.NoError(t, os.MkdirAll(fmt.Sprintf("%s/%d", proc, fixturePID), 0o755))
+		require.NoError(t, os.WriteFile(fmt.Sprintf("%s/%d/psinfo", proc, fixturePID), b, 0o600)) //nolint:gosec // a fixture under t.TempDir
+		t.Setenv("HOST_PROC", proc)
+		useProcessArgs(t, []string{tt.arg0}, nil)
+		got, err := (&Process{Pid: fixturePID}).Name()
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, got)
+	}
+}
+
+func TestLimitsFromSnapshot(t *testing.T) {
+	pr := common.AIXProcess{Pid: 1}
+	for i := range pr.Limits {
+		pr.Limits[i] = common.AIXLimit{Soft: common.AIXLimitInfinity, Hard: common.AIXLimitInfinity}
+	}
+	pr.Limits[RLIMIT_NOFILE] = common.AIXLimit{Soft: 2000, Hard: common.AIXLimitInfinity}
+	pr.Limits[RLIMIT_STACK] = common.AIXLimit{Soft: 32 << 20, Hard: 4 << 30}
+	useProcTableFake(t, &procTableFake{tables: [][]common.AIXProcess{{pr}}})
+
+	got, err := (&Process{Pid: 1}).limitsFromSnapshot()
+	require.NoError(t, err)
+	assert.Len(t, got, 7)
+	assert.Contains(t, got, RlimitStat{Resource: RLIMIT_NOFILE, Soft: 2000, Hard: math.MaxUint64})
+	assert.Contains(t, got, RlimitStat{Resource: RLIMIT_STACK, Soft: 32 << 20, Hard: 4 << 30})
+	assert.Contains(t, got, RlimitStat{Resource: RLIMIT_CPU, Soft: math.MaxUint64, Hard: math.MaxUint64})
+}
+
+// Whoever runs the test, these values must be there for every process. A process can end while the test runs.
+func TestProcess_EveryUserReadsEveryProcess_Live(t *testing.T) {
+	procs, err := Processes()
+	require.NoError(t, err)
+	for _, p := range procs {
+		for name, read := range map[string]func() error{
+			"owner":            func() error { _, err := p.Username(); return err },
+			"parent":           func() error { _, err := p.Ppid(); return err },
+			"CPU times":        func() error { _, err := p.Times(); return err },
+			"create time":      func() error { _, err := p.CreateTime(); return err },
+			"memory":           func() error { _, err := p.MemoryInfo(); return err },
+			"thread count":     func() error { _, err := p.NumThreads(); return err },
+			"threads":          func() error { _, err := p.Threads(); return err },
+			"context switches": func() error { _, err := p.NumCtxSwitches(); return err },
+			"page faults":      func() error { _, err := p.PageFaults(); return err },
+			"command line":     func() error { _, err := p.Cmdline(); return err },
+		} {
+			err := read()
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrorProcessNotRunning) {
+				continue
+			}
+			require.NoError(t, err, "%s of pid %d", name, p.Pid)
+		}
+	}
+
+	initProc := &Process{Pid: 1}
+	owner, err := initProc.Username()
+	require.NoError(t, err)
+	assert.Equal(t, "root", owner)
+	times, err := initProc.Times()
+	require.NoError(t, err)
+	assert.Positive(t, times.User)
+	assert.Positive(t, times.System)
+	limits, err := initProc.Rlimit()
+	require.NoError(t, err)
+	assert.Len(t, limits, 7)
 }
 
 func TestEnvironWithContext_FromGetevars(t *testing.T) {
