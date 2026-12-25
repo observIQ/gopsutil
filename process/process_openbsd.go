@@ -305,8 +305,8 @@ func (p *Process) MemoryInfoWithContext(ctx context.Context) (*MemoryInfoStat, e
 
 	return &MemoryInfoStat{
 		RSS: uint64(k.Vm_rssize) * pageSize,
-		VMS: uint64(k.Vm_tsize) + uint64(k.Vm_dsize) +
-			uint64(k.Vm_ssize),
+		VMS: (uint64(k.Vm_tsize) + uint64(k.Vm_dsize) +
+			uint64(k.Vm_ssize)) * pageSize,
 	}, nil
 }
 

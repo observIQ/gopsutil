@@ -26,44 +26,47 @@ const (
 	MNT_SOFTDEP     = 0x80000000 /* Use soft dependencies */
 )
 
+// getvfsstat fills buf with the mounted file systems and returns how many it holds, or
+// how many there are when buf is empty. Tests swap it.
+var getvfsstat = func(buf []Statvfs) (int, error) {
+	const stWait = 1 // ST_WAIT, see sys/fstypes.h
+	var p unsafe.Pointer
+	if len(buf) > 0 {
+		p = unsafe.Pointer(&buf[0])
+	}
+	n, _, errno := unix.Syscall(
+		483, // SYS___getvfsstat90 syscall
+		uintptr(p),
+		sizeOfStatvfs*uintptr(len(buf)),
+		stWait,
+	)
+	if errno != 0 {
+		return 0, errno
+	}
+	return int(n), nil
+}
+
 func PartitionsWithContext(_ context.Context, _ bool) ([]PartitionStat, error) {
 	var ret []PartitionStat
 
-	flag := uint64(1) // ST_WAIT/MNT_WAIT, see sys/fstypes.h
-
-	// get required buffer size
-	emptyBufSize := 0
-	r, _, err := unix.Syscall(
-		483, // SYS___getvfsstat90 syscall
-		uintptr(unsafe.Pointer(nil)),
-		uintptr(unsafe.Pointer(&emptyBufSize)),
-		uintptr(unsafe.Pointer(&flag)),
-	)
-	if err != 0 {
+	count, err := getvfsstat(nil)
+	if err != nil {
 		return ret, err
 	}
-	mountedFsCount := uint64(r)
 
-	// calculate the buffer size
-	bufSize := sizeOfStatvfs * mountedFsCount
-	buf := make([]Statvfs, mountedFsCount)
-
-	// request again to get desired mount data
-	_, _, err = unix.Syscall(
-		483, // SYS___getvfsstat90 syscall
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(unsafe.Pointer(&bufSize)),
-		uintptr(unsafe.Pointer(&flag)),
-	)
-	if err != 0 {
+	buf := make([]Statvfs, count)
+	n, err := getvfsstat(buf)
+	if err != nil {
 		return ret, err
 	}
+	// In a chroot, the first call counts one entry more than the second one fills.
+	buf = buf[:min(n, len(buf))]
 
 	for i := range buf {
 		stat := &buf[i]
 		opts := []string{"rw"}
 		if stat.Flag&MNT_RDONLY != 0 {
-			opts = []string{"rw"}
+			opts = []string{"ro"}
 		}
 		if stat.Flag&MNT_SYNCHRONOUS != 0 {
 			opts = append(opts, "sync")
