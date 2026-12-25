@@ -54,15 +54,12 @@ func VirtualMemoryWithContext(_ context.Context) (*VirtualMemoryStat, error) {
 	if err != nil {
 		return nil, err
 	}
-	var cached, laundry uint64
-	osreldate, _ := sysctlUint("kern.osreldate")
-	if osreldate < 1102000 {
+	// FreeBSD 11.1 replaced the cache queue with the laundry queue. kern.osreldate can't tell which one there is:
+	// a system built from FreeBSD, such as MidnightBSD, has its own numbers.
+	var cached uint64
+	laundry, err := sysctlUint("vm.stats.vm.v_laundry_count")
+	if err != nil {
 		cached, err = sysctlUint("vm.stats.vm.v_cache_count")
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		laundry, err = sysctlUint("vm.stats.vm.v_laundry_count")
 		if err != nil {
 			return nil, err
 		}
