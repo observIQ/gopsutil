@@ -117,6 +117,36 @@ func TestHostIDWithContext(t *testing.T) {
 	assert.Equal(t, "IBM,0221D80FV", id)
 }
 
+// AIX 7.3 on a virtual machine without a system ID. partition_uuid is empty there.
+const lsattrSys0 = `modelname       IBM pSeries (emulated by qemu)       Machine name                                        False
+nfs_uuid        26ba2a01-8a8a-4762-aa51-1e4ae7b75f3e NFS Client Unique ID                                True
+os_uuid         48988cc5-c589-4b0d-a3d3-44344245a586 N/A                                                 True
+partition_uuid                                       Partition UUID                                      False
+systemid                                             Hardware system identifier                          False
+`
+
+func TestHostIDWithContext_NoSystemID(t *testing.T) {
+	const partition = "f1e2d3c4-0001-4b0d-a3d3-0123456789ab"
+	for name, tt := range map[string]struct{ uname, lsattr, want string }{
+		"os uuid":        {"000000000000\n", lsattrSys0, "48988cc5-c589-4b0d-a3d3-44344245a586"},
+		"partition uuid": {"000000000000\n", lsattrSys0 + "partition_uuid " + partition + " Partition UUID False\n", partition},
+		"empty":          {"\n", lsattrSys0, "48988cc5-c589-4b0d-a3d3-44344245a586"},
+		"no uuid":        {"000000000000\n", "realmem 4194304 Amount of usable physical memory False\n", "000000000000"},
+		"real system ID": {"IBM,0221D80FV\n", lsattrSys0, "IBM,0221D80FV"},
+		"machine ID":     {"00F9E3D34C00\n", lsattrSys0, "00F9E3D34C00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostIDCache = cached[string]{}
+			t.Cleanup(func() { hostIDCache = cached[string]{} })
+			withMockInvoker(t, map[string]string{"uname -u": tt.uname, "lsattr -El sys0": tt.lsattr})
+
+			id, err := HostIDWithContext(context.TODO())
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, id)
+		})
+	}
+}
+
 func TestPlatformInformationWithContext(t *testing.T) {
 	withMockInvoker(t, map[string]string{
 		"uname -s": "AIX\n",

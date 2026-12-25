@@ -71,6 +71,7 @@ func useFakeMounts(t *testing.T) {
 			{Object: "/proc", Stub: "/proc", Host: "-", Args: "rw", GfsType: 6},
 			{Object: "/dev/hd1", Stub: "/home", Host: "-", Args: "rw,noatime,log=/dev/hd8", GfsType: 0},
 			{Object: "/export/data", Stub: "/mnt/data", Host: "filer", Args: "ro,bg,hard", GfsType: 18},
+			{Object: "/ahafs", Stub: "/aha", Host: "-", Args: "rw", GfsType: 39},
 		}, nil
 	}
 	t.Cleanup(func() { aixMounts = orig })
@@ -81,7 +82,7 @@ func TestPartitionsWithContext_FromMntctl(t *testing.T) {
 
 	parts, err := PartitionsWithContext(context.Background(), true)
 	require.NoError(t, err)
-	// procfs is left out, as before.
+	// procfs and ahafs are left out, since they have no blocks.
 	assert.Equal(t, []PartitionStat{
 		{Device: "/dev/hd4", Mountpoint: "/", Fstype: "jfs2", Opts: []string{"rw", "log=/dev/hd8"}},
 		{Device: "/dev/hd1", Mountpoint: "/home", Fstype: "jfs2", Opts: []string{"rw", "noatime", "log=/dev/hd8"}},

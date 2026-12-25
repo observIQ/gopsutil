@@ -14,21 +14,25 @@ import (
 )
 
 func TestMiscWithContext_FromThreadStates(t *testing.T) {
-	origProcs, origThreads := aixProcesses, aixThreads
-	t.Cleanup(func() { aixProcesses, aixThreads = origProcs, origThreads })
+	origProcs, origThreads, origIdle := aixProcesses, aixThreads, aixIdleProcess
+	t.Cleanup(func() { aixProcesses, aixThreads, aixIdleProcess = origProcs, origThreads, origIdle })
+	aixIdleProcess = func(pid int32) bool { return pid == 260 }
 	aixProcesses = func() ([]common.AIXProcess, error) {
 		return []common.AIXProcess{
+			{Pid: 0, Flags: common.AIXProcKernel},
 			{Pid: 1},
 			{Pid: 260, Flags: common.AIXProcKernel},
 			{Pid: 300},
 			{Pid: 400},
-			{Pid: 500}, // a zombie, with no threads left
+			{Pid: 500, State: 5}, // a zombie, with no threads left
+			{Pid: 600, Flags: common.AIXProcKernel},
 		}, nil
 	}
 	aixThreads = func() ([]common.AIXThread, error) {
 		return []common.AIXThread{
 			{Pid: 260, State: common.AIXThreadRunnable, Flags: common.AIXThreadKernel}, // kernel wait process
 			{Pid: 1, State: common.AIXThreadSleeping, WaitType: 1},                     // TWEVENT
+			{Pid: 600, State: common.AIXThreadRunnable, Flags: common.AIXThreadKernel},
 			{Pid: 300, State: common.AIXThreadRunnable},
 			{Pid: 300, State: common.AIXThreadRunnable},              // a second runnable thread, same process
 			{Pid: 400, State: common.AIXThreadSleeping, WaitType: 5}, // TWPGIN
@@ -38,9 +42,9 @@ func TestMiscWithContext_FromThreadStates(t *testing.T) {
 
 	misc, err := MiscWithContext(context.Background())
 	require.NoError(t, err)
-	assert.Equal(t, 1, misc.ProcsRunning, "process 300; the kernel wait process is left out")
+	assert.Equal(t, 2, misc.ProcsRunning, "processes 300 and 600; the wait process only runs when a CPU is idle")
 	assert.Equal(t, 1, misc.ProcsBlocked, "process 400, waiting on page-in")
-	assert.Equal(t, 4, misc.ProcsTotal, "every non-kernel process, the zombie included")
+	assert.Equal(t, 6, misc.ProcsTotal, "every process but PID 0, as on Linux")
 }
 
 func TestAvgWithContext_FromPerfstat(t *testing.T) {
