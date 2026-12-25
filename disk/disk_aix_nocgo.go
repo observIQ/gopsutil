@@ -11,7 +11,9 @@ import (
 	"github.com/shirou/gopsutil/v4/internal/common"
 )
 
-var ignoreFSType = map[string]bool{"procfs": true}
+// ignoreFSType has the pseudo file systems of AIX. Neither has blocks, so statfs gives -1 for them. AIX
+// mounts both at boot.
+var ignoreFSType = map[string]bool{"procfs": true, "ahafs": true}
 
 // perfstat and libc reads, swapped out in tests.
 var (

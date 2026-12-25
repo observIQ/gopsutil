@@ -39,9 +39,13 @@ var aixNow = time.Now
 
 // libc and /dev reads, swapped out in tests.
 var (
-	aixProcesses  = common.AIXProcesses
-	aixProcessEnv = common.AIXProcessEnv
-	aixTTYName    = lookupAIXTTY
+	aixProcesses   = common.AIXProcesses
+	aixThreads     = common.AIXThreads
+	aixIdleProcess = common.AIXIdleProcess
+	aixProcessArgs = common.AIXProcessArgs
+	aixProcessEnv  = common.AIXProcessEnv
+	aixReadStatus  = readAIXStatus
+	aixTTYName     = lookupAIXTTY
 )
 
 // aixTTYs maps terminal device numbers to their paths under /dev, rescanned on a miss.
@@ -72,24 +76,32 @@ func lookupAIXTTY(dev uint64) string {
 	return byDev[dev]
 }
 
-// aixPSEntry is one process's counters in the snapshot.
+// aixPSEntry is one process's state and counters in the snapshot.
 type aixPSEntry struct {
 	majorFaults uint64
+	minorFaults uint64
+	status      string // from the process state and its threads
 	ioChars     uint64 // bytes moved through read and write calls (pi_ioch); needs no WLM
+	usage       common.AIXRusage
+	limits      [10]common.AIXLimit
+	sigPend     uint64
+	threads     []int32
 }
 
-// aixPS is the shared getprocs64 snapshot behind disk I/O and page faults. Kernel processes and zombies are in it.
+// aixPS is the shared getprocs64 and getthrds64 snapshot. Every user can read it for every process,
+// kernel processes and zombies included. The maps don't change once they are stored here.
 var aixPS struct {
 	sync.Mutex
 	taken  time.Time
 	byPID  map[int32]aixPSEntry
+	byTID  map[int32]common.AIXRusage
 	loaded bool
 }
 
 func resetAIXPS() {
 	aixPS.Lock()
 	defer aixPS.Unlock()
-	aixPS.taken, aixPS.byPID, aixPS.loaded = time.Time{}, nil, false
+	aixPS.taken, aixPS.byPID, aixPS.byTID, aixPS.loaded = time.Time{}, nil, nil, false
 }
 
 // refreshAIXPS retakes the snapshot. Callers hold aixPS's lock.
@@ -98,38 +110,95 @@ func refreshAIXPS() error {
 	if err != nil {
 		return err
 	}
+	threads, err := aixThreads()
+	if err != nil {
+		return err
+	}
+	byTID := make(map[int32]common.AIXRusage, len(threads))
+	tids := make(map[int32][]int32, len(procs))
+	for i := range threads {
+		th := &threads[i]
+		tid := int32(th.Tid)
+		byTID[tid] = th.Rusage
+		tids[th.Pid] = append(tids[th.Pid], tid)
+	}
+	states := common.AIXProcessStates(procs, threads, aixIdleProcess)
 	byPID := make(map[int32]aixPSEntry, len(procs))
 	for i := range procs {
 		pr := &procs[i]
-		byPID[pr.Pid] = aixPSEntry{majorFaults: uint64(pr.MajFlt), ioChars: uint64(pr.IOChars)}
+		byPID[pr.Pid] = aixPSEntry{
+			status:      convertStatusChar(states[pr.Pid]),
+			majorFaults: uint64(pr.MajFlt),
+			minorFaults: uint64(pr.MinFlt),
+			ioChars:     uint64(pr.IOChars),
+			usage:       pr.Rusage,
+			limits:      pr.Limits,
+			sigPend:     pr.SigPend,
+			threads:     tids[pr.Pid],
+		}
 	}
-	aixPS.taken, aixPS.byPID, aixPS.loaded = aixNow(), byPID, true
+	aixPS.taken, aixPS.byPID, aixPS.byTID, aixPS.loaded = aixNow(), byPID, byTID, true
 	return nil
 }
 
-// aixPSFor returns pid's counters from a snapshot at most aixPSMaxAge old.
-// A PID missing from an older snapshot (a process started since) retakes it once.
-func aixPSFor(pid int32) (aixPSEntry, error) {
+// readAIXPS calls find, with aixPS's lock held, on a snapshot at most aixPSMaxAge old.
+// When find misses in an older snapshot (a process started since), the snapshot is retaken once.
+func readAIXPS(find func() bool) error {
 	aixPS.Lock()
 	defer aixPS.Unlock()
 	fresh := false
 	if !aixPS.loaded || aixNow().Sub(aixPS.taken) >= aixPSMaxAge {
 		if err := refreshAIXPS(); err != nil {
-			return aixPSEntry{}, err
+			return err
 		}
 		fresh = true
 	}
-	e, ok := aixPS.byPID[pid]
-	if !ok && !fresh {
+	if find() {
+		return nil
+	}
+	if !fresh {
 		if err := refreshAIXPS(); err != nil {
-			return aixPSEntry{}, err
+			return err
 		}
+		if find() {
+			return nil
+		}
+	}
+	return ErrorProcessNotRunning
+}
+
+// aixPSFor returns pid's state and counters from the snapshot.
+func aixPSFor(pid int32) (e aixPSEntry, err error) {
+	err = readAIXPS(func() (ok bool) {
 		e, ok = aixPS.byPID[pid]
+		return ok
+	})
+	return e, err
+}
+
+// aixCPUTimes returns the CPU times in u.
+func aixCPUTimes(u common.AIXRusage) *cpu.TimesStat {
+	return &cpu.TimesStat{CPU: "cpu", User: u.User(), System: u.System()}
+}
+
+// readAIXStatus reads /proc/<pid>/status. Its errors go through noAIXStatus.
+func readAIXStatus(ctx context.Context, pid int32) (*AIXStat, error) {
+	f, err := os.Open(common.HostProcWithContext(ctx, strconv.Itoa(int(pid)), "status"))
+	if err != nil {
+		return nil, err
 	}
-	if !ok {
-		return aixPSEntry{}, ErrorProcessNotRunning
+	defer f.Close()
+	var stat AIXStat
+	if err := binary.Read(f, binary.BigEndian, &stat); err != nil {
+		return nil, err
 	}
-	return e, nil
+	return &stat, nil
+}
+
+// noAIXStatus reports whether a process has no status file, as a zombie, or one that this user can't
+// read, as another user's process. The values then come from psinfo and the snapshot.
+func noAIXStatus(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)
 }
 
 const prioProcess = 0 // linux/resource.h
@@ -399,12 +468,14 @@ func (p *Process) CwdWithContext(ctx context.Context) (string, error) {
 	return p.fillFromCwdWithContext(ctx)
 }
 
-func (p *Process) StatusWithContext(ctx context.Context) ([]string, error) {
-	err := p.fillFromStatusWithContext(ctx)
+// StatusWithContext reads the process table, since only root can read the /proc/<pid>/status of
+// another user's process. That file also says just "active" for a process that sleeps.
+func (p *Process) StatusWithContext(_ context.Context) ([]string, error) {
+	e, err := aixPSFor(p.Pid)
 	if err != nil {
 		return []string{""}, err
 	}
-	return []string{p.status}, nil
+	return []string{e.status}, nil
 }
 
 func (*Process) ForegroundWithContext(_ context.Context) (bool, error) {
@@ -523,15 +594,23 @@ func (p *Process) IOCountersWithContext(_ context.Context) (*IOCountersStat, err
 	return &IOCountersStat{ReadBytes: e.ioChars}, nil
 }
 
-func (*Process) NumCtxSwitchesWithContext(_ context.Context) (*NumCtxSwitchesStat, error) {
-	// AIX does not expose per-process context switch counts. The ps command
-	// field specifiers do not include nvcsw or vcsw. The procfs binary
-	// structures (pstatus_t, psinfo_t) contain no context switch fields.
-	// The vmstat command provides system-wide context switch rates but not
-	// per-process. The only path to per-process data is the cgo perfstat
-	// library (perfstat_process_t.num_ctx_switches), which is unavailable
-	// in nocgo builds.
-	return nil, common.ErrNotImplementedError
+// NumCtxSwitchesWithContext also accepts a thread ID in place of the process ID, as on Linux.
+// The two don't clash: AIX thread IDs are odd, and process IDs are even apart from init's.
+func (p *Process) NumCtxSwitchesWithContext(_ context.Context) (*NumCtxSwitchesStat, error) {
+	var u common.AIXRusage
+	err := readAIXPS(func() bool {
+		e, ok := aixPS.byPID[p.Pid]
+		if ok {
+			u = e.usage
+			return true
+		}
+		u, ok = aixPS.byTID[p.Pid]
+		return ok
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &NumCtxSwitchesStat{Voluntary: u.VoluntarySwitch, Involuntary: u.InvoluntarySwitch}, nil
 }
 
 func (p *Process) NumFDsWithContext(ctx context.Context) (int32, error) {
@@ -547,23 +626,18 @@ func (p *Process) NumThreadsWithContext(ctx context.Context) (int32, error) {
 	return p.numThreads, nil
 }
 
-func (p *Process) ThreadsWithContext(ctx context.Context) (map[int32]*cpu.TimesStat, error) {
+func (p *Process) ThreadsWithContext(_ context.Context) (map[int32]*cpu.TimesStat, error) {
 	ret := make(map[int32]*cpu.TimesStat)
-	lwpPath := common.HostProcWithContext(ctx, strconv.Itoa(int(p.Pid)), "lwp")
-
-	tids, err := readPidsFromDir(lwpPath)
+	err := readAIXPS(func() bool {
+		e, ok := aixPS.byPID[p.Pid]
+		for _, tid := range e.threads {
+			ret[tid] = aixCPUTimes(aixPS.byTID[tid])
+		}
+		return ok
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	for _, tid := range tids {
-		_, _, cpuTimes, _, _, _, _, err := p.fillFromTIDStatWithContext(ctx, tid)
-		if err != nil {
-			return nil, err
-		}
-		ret[tid] = cpuTimes
-	}
-
 	return ret, nil
 }
 
@@ -638,31 +712,20 @@ func (p *Process) ChildrenWithContext(ctx context.Context) ([]*Process, error) {
 	return ret, nil
 }
 
-// readPpidFromStatus reads only the PPID from /proc/<pid>/status without
-// parsing the entire struct, avoiding the overhead of fillFromStatWithContext.
-// Falls back to /proc/<pid>/psinfo for zombie/kernel processes where status
-// doesn't exist.
+// readPpidFromStatus reads the PPID from /proc/<pid>/status, or from
+// /proc/<pid>/psinfo without a readable status file.
 func readPpidFromStatus(ctx context.Context, pid int32) (int32, error) {
-	statPath := common.HostProcWithContext(ctx, strconv.Itoa(int(pid)), "status")
-	f, err := os.Open(statPath)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return 0, err
-		}
-		// status file doesn't exist (zombie/kernel thread) — fall back to psinfo
+	stat, err := aixReadStatus(ctx, pid)
+	if noAIXStatus(err) {
 		return readPpidFromPSInfo(ctx, pid)
 	}
-	defer f.Close()
-
-	var stat AIXStat
-	if err := binary.Read(f, binary.BigEndian, &stat); err != nil {
+	if err != nil {
 		return 0, err
 	}
 	return int32(stat.Ppid), nil
 }
 
-// readPpidFromPSInfo reads PPID from /proc/<pid>/psinfo as a fallback
-// for processes where /proc/<pid>/status doesn't exist.
+// readPpidFromPSInfo reads PPID from /proc/<pid>/psinfo, which every user can read.
 func readPpidFromPSInfo(ctx context.Context, pid int32) (int32, error) {
 	infoPath := common.HostProcWithContext(ctx, strconv.Itoa(int(pid)), "psinfo")
 	f, err := os.Open(infoPath)
@@ -860,6 +923,8 @@ func limitToUint(val string) (uint64, error) {
 // fillFromLimitsWithContext returns resource limits for the process owner
 // by querying AIX's /etc/security/limits via the lsuser command.
 //
+// Users who can't run lsuser on the owner get the limits of the process itself.
+//
 // AIX does not expose per-process limits through /proc. Instead, limits are
 // configured per-user in /etc/security/limits. The lsuser command resolves
 // the inheritance chain (user stanza -> default stanza) and returns the
@@ -890,7 +955,8 @@ func (p *Process) fillFromLimitsWithContext(ctx context.Context) ([]RlimitStat, 
 	cmd.Args = append(cmd.Args, u.Username)
 	output, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		// Only root and the security group can read /etc/security/limits
+		return p.limitsFromSnapshot()
 	}
 
 	// Parse "username key=val key=val ..." output.
@@ -975,6 +1041,27 @@ func (p *Process) fillFromLimitsWithContext(ctx context.Context) ([]RlimitStat, 
 		})
 	}
 
+	return stats, nil
+}
+
+// limitsFromSnapshot returns the limits that the process runs with.
+func (p *Process) limitsFromSnapshot() ([]RlimitStat, error) {
+	e, err := aixPSFor(p.Pid)
+	if err != nil {
+		return nil, err
+	}
+	value := func(v uint64) uint64 {
+		if v == common.AIXLimitInfinity {
+			return math.MaxUint64
+		}
+		return v
+	}
+	resources := []int32{RLIMIT_FSIZE, RLIMIT_CORE, RLIMIT_CPU, RLIMIT_DATA, RLIMIT_STACK, RLIMIT_RSS, RLIMIT_NOFILE}
+	stats := make([]RlimitStat, 0, len(resources))
+	for _, resource := range resources {
+		l := e.limits[resource]
+		stats = append(stats, RlimitStat{Resource: resource, Soft: value(l.Soft), Hard: value(l.Hard)})
+	}
 	return stats, nil
 }
 
@@ -1101,8 +1188,17 @@ func (p *Process) fillFromExeWithContext(ctx context.Context) (string, error) {
 		return filepath.Base(args[0]), nil
 	}
 
-	// Fallback to Fname (limited to 16 bytes, may truncate long names)
+	// Fallback to Fname, which holds 16 bytes. As on Linux, the arguments
+	// complete a name that may be cut short.
 	fname := extractFnameString(&aixPSinfo)
+	if len(fname) >= 15 {
+		args, err := argsFromGetargs(pid, &aixPSinfo)
+		if err == nil && len(args) > 0 && isValidProcessName(args[0]) {
+			if extended := filepath.Base(args[0]); strings.HasPrefix(extended, fname) {
+				return extended, nil
+			}
+		}
+	}
 	if fname != "" {
 		return fname, nil
 	}
@@ -1144,6 +1240,15 @@ func (p *Process) getProcessBitness(ctx context.Context, pid int) (int64, error)
 	aixBitnessCache.Store(p.Pid, ptrSize)
 
 	return ptrSize, nil
+}
+
+// argsFromGetargs reads a process's arguments through getargs. Kernel processes have none,
+// so it saves the call for them, which costs more than reading psinfo.
+func argsFromGetargs(pid int32, psinfo *AIXPSInfo) ([]string, error) {
+	if psinfo.Argc == 0 {
+		return []string{}, nil
+	}
+	return aixProcessArgs(pid)
 }
 
 // readArgsFromAddressSpace reads argument and environment strings from process memory
@@ -1276,6 +1381,12 @@ func (p *Process) fillFromCmdlineWithContext(ctx context.Context) (string, error
 		return strings.Join(args, " "), nil
 	}
 
+	// Only the owner and root can read the address space, but getargs works for everyone
+	args, err = argsFromGetargs(pid, &aixPSinfo)
+	if err == nil && len(args) > 0 && isValidProcessName(args[0]) {
+		return strings.Join(args, " "), nil
+	}
+
 	// Fallback to Psargs (limited to 80 bytes, may truncate)
 	psargs := extractPsargsString(&aixPSinfo)
 	if psargs != "" {
@@ -1302,6 +1413,12 @@ func (p *Process) fillSliceFromCmdlineWithContext(ctx context.Context) ([]string
 
 	// Prefer address space read — returns full untruncated arguments as separate strings
 	args, err := p.readArgsFromAddressSpace(ctx, int(pid), &aixPSinfo, 0)
+	if err == nil && len(args) > 0 && isValidProcessName(args[0]) {
+		return args, nil
+	}
+
+	// Only the owner and root can read the address space, but getargs works for everyone
+	args, err = argsFromGetargs(pid, &aixPSinfo)
 	if err == nil && len(args) > 0 && isValidProcessName(args[0]) {
 		return args, nil
 	}
@@ -1404,46 +1521,14 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 	p.sigInfo = &SignalInfoStat{}
 
 	// Try reading /proc/<pid>/status for full process state
-	statusPath := common.HostProcWithContext(ctx, strconv.Itoa(int(pid)), "status")
-	statusFile, err := os.Open(statusPath)
-	if err != nil && !os.IsNotExist(err) {
+	aixStat, err := aixReadStatus(ctx, pid)
+	if err != nil && !noAIXStatus(err) {
 		return err
 	}
 	if err == nil {
-		defer statusFile.Close()
-
-		var aixStat AIXStat
-		err = binary.Read(statusFile, binary.BigEndian, &aixStat)
-		if err != nil {
-			return err
-		}
-
 		// Pending process-level signals from the status SigPend set.
 		// SsSet[0] covers signals 1-64.
 		p.sigInfo.PendingProcess = aixStat.SigPend.SsSet[0]
-
-		// Extract process state
-		p.status = convertStatusChar(string([]byte{aixStat.Stat}))
-		// Recognize AIX-specific status codes if the converted value is empty
-		if p.status == "" {
-			// AIX proc.h defines: SNONE=0, SIDL=4, SZOMB=5, SSTOP=6, SACTIVE=7, SSWAP=8
-			switch aixStat.Stat {
-			case 0:
-				p.status = "NONE" // SNONE
-			case 4:
-				p.status = Idle // SIDL - process being created
-			case 5:
-				p.status = Zombie // SZOMB
-			case 6:
-				p.status = Stop // SSTOP
-			case 7:
-				p.status = Running // SACTIVE
-			case 8:
-				p.status = Sleep // SSWAP - swapped out
-			default:
-				p.status = UnknownState
-			}
-		}
 
 		// Extract parent PID
 		p.parent = int32(aixStat.Ppid)
@@ -1457,9 +1542,6 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 		} else {
 			aixBitnessCache.Store(p.Pid, int64(8))
 		}
-	} else {
-		// status file doesn't exist (zombie/kernel thread) — mark as zombie
-		p.status = Zombie
 	}
 
 	// Read psinfo for UID/GID, thread count, and PPID fallback
@@ -1473,7 +1555,7 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 			p.uids = []uint32{uint32(aixPSinfo.UID), uint32(aixPSinfo.Euid), uint32(aixPSinfo.Euid), uint32(aixPSinfo.Euid)}
 			p.gids = []uint32{uint32(aixPSinfo.Gid), uint32(aixPSinfo.Egid), uint32(aixPSinfo.Egid), uint32(aixPSinfo.Egid)}
 			p.numThreads = int32(aixPSinfo.Nlwp)
-			// If status was missing, fill parent PID from psinfo
+			// Without a readable status, fill the parent PID from psinfo
 			if p.parent == 0 {
 				p.parent = int32(aixPSinfo.Ppid)
 			}
@@ -1487,18 +1569,23 @@ func (p *Process) fillFromStatusWithContext(ctx context.Context) error {
 }
 
 // SignalsPendingWithContext returns the process-level pending signals for the
-// process, read from the AIX status file's SigPend set via
-// fillFromStatusWithContext. Mirrors the Linux implementation, which returns
-// the same sigInfo populated from /proc.
+// process, from the AIX status file's SigPend set, or from the snapshot when
+// this user can't read the status file.
 func (p *Process) SignalsPendingWithContext(ctx context.Context) (SignalInfoStat, error) {
-	err := p.fillFromStatusWithContext(ctx)
+	stat, err := aixReadStatus(ctx, p.Pid)
+	switch {
+	case err == nil:
+		return SignalInfoStat{PendingProcess: stat.SigPend.SsSet[0]}, nil
+	case errors.Is(err, os.ErrNotExist):
+		return SignalInfoStat{}, nil
+	case !errors.Is(err, os.ErrPermission):
+		return SignalInfoStat{}, err
+	}
+	e, err := aixPSFor(p.Pid)
 	if err != nil {
 		return SignalInfoStat{}, err
 	}
-	if p.sigInfo == nil {
-		return SignalInfoStat{}, nil
-	}
-	return *p.sigInfo, nil
+	return SignalInfoStat{PendingProcess: e.sigPend}, nil
 }
 
 func (p *Process) fillFromTIDStat(tid int32) (uint64, int32, *cpu.TimesStat, int64, uint32, int32, *PageFaultsStat, error) {
@@ -1507,14 +1594,12 @@ func (p *Process) fillFromTIDStat(tid int32) (uint64, int32, *cpu.TimesStat, int
 
 func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (uint64, int32, *cpu.TimesStat, int64, uint32, int32, *PageFaultsStat, error) {
 	pid := p.Pid
-	var statPath string
 	var infoPath string
 	var lwpStatPath string
 	var lwpInfoPath string
 	var lwpStatFile *os.File
 	var lwpInfoFile *os.File
 
-	statPath = common.HostProcWithContext(ctx, strconv.Itoa(int(pid)), "status")
 	infoPath = common.HostProcWithContext(ctx, strconv.Itoa(int(pid)), "psinfo")
 	if tid > -1 {
 		tidStr := strconv.Itoa(int(tid))
@@ -1535,21 +1620,11 @@ func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (ui
 		return 0, 0, nil, 0, 0, 0, nil, err
 	}
 
-	// Try to open /proc/<pid>/status — may not exist for zombie/kernel processes
-	var aixStat AIXStat
-	hasStatus := false
-	statFile, err := os.Open(statPath)
-	if err != nil && !os.IsNotExist(err) {
+	aixStat, err := aixReadStatus(ctx, pid)
+	if err != nil && !noAIXStatus(err) {
 		return 0, 0, nil, 0, 0, 0, nil, err
 	}
-	if err == nil {
-		defer statFile.Close()
-		err = binary.Read(statFile, binary.BigEndian, &aixStat)
-		if err != nil {
-			return 0, 0, nil, 0, 0, 0, nil, err
-		}
-		hasStatus = true
-	}
+	hasStatus := err == nil
 
 	// Try lwp files if requested and status exists
 	if tid > -1 && hasStatus {
@@ -1568,7 +1643,7 @@ func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (ui
 			}
 		}
 	} else if tid > -1 {
-		// No status file means no lwp directory either
+		// Without a readable status file there is no readable lwpstatus either
 		tid = -1
 	}
 
@@ -1585,16 +1660,18 @@ func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (ui
 		}
 	}
 
-	// Use status for CPU times if available, otherwise zero
-	var ppid uint64
-	cpuTimes := &cpu.TimesStat{CPU: "cpu"}
+	e, err := aixPSFor(p.Pid)
+	if err != nil {
+		return 0, 0, nil, 0, 0, 0, nil, err
+	}
+
+	// Without a readable status file, the CPU times come from the snapshot
+	ppid := aixPSinfo.Ppid
+	cpuTimes := aixCPUTimes(e.usage)
 	if hasStatus {
 		ppid = uint64(aixStat.Ppid)
 		cpuTimes.User = float64(aixStat.Utime.TvSec) + float64(aixStat.Utime.TvNsec)/1e9
 		cpuTimes.System = float64(aixStat.Stime.TvSec) + float64(aixStat.Stime.TvNsec)/1e9
-	} else {
-		// Fall back to psinfo for PPID
-		ppid = aixPSinfo.Ppid
 	}
 
 	startTime := uint64(aixPSinfo.Start.TvSec)
@@ -1608,22 +1685,9 @@ func (p *Process) fillFromTIDStatWithContext(ctx context.Context, tid int32) (ui
 		nice = int32(aixlspPSinfo.Nice)
 	}
 
-	// Extract page fault data via ps command for more detailed info
-	pageFaults, err := p.getPageFaults(ctx)
-	if err != nil {
-		return 0, 0, nil, 0, 0, 0, nil, err
-	}
+	pageFaults := &PageFaultsStat{MajorFaults: e.majorFaults, MinorFaults: e.minorFaults}
 
 	return 0, int32(ppid), cpuTimes, createTime, uint32(rtpriority), nice, pageFaults, nil
-}
-
-// getPageFaults returns the process's major (I/O) page faults, pi_majflt from the shared snapshot.
-func (p *Process) getPageFaults(_ context.Context) (*PageFaultsStat, error) {
-	e, err := aixPSFor(p.Pid)
-	if err != nil {
-		return nil, err
-	}
-	return &PageFaultsStat{MajorFaults: e.majorFaults}, nil
 }
 
 func (p *Process) fillFromStatWithContext(ctx context.Context) (uint64, int32, *cpu.TimesStat, int64, uint32, int32, *PageFaultsStat, error) {

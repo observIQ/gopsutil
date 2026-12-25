@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -76,7 +77,22 @@ func HostIDWithContext(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return strings.Split(string(out), "\n")[0], nil
+		id := strings.Split(string(out), "\n")[0]
+		if strings.Trim(id, "0") != "" {
+			return id, nil
+		}
+		// A virtual machine can have no system ID, which uname prints as zeros. The partition UUID and then
+		// the UUID of the installed system take its place, as the machine ID does on Linux.
+		attrs, err := getInvoker().CommandWithContext(ctx, "lsattr", "-El", "sys0")
+		if err != nil {
+			return id, nil //nolint:nilerr // the ID that uname gave is still the answer
+		}
+		for _, name := range []string{"partition_uuid", "os_uuid"} {
+			if m := regexp.MustCompile(`(?m)^` + name + `\s+([0-9a-fA-F-]{36})\s`).FindSubmatch(attrs); m != nil {
+				return string(m[1]), nil
+			}
+		}
+		return id, nil
 	})
 }
 
