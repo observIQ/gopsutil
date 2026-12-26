@@ -1,7 +1,7 @@
 name: "Pull Request Labeler"
 
 on:
-  pull_request_target:
+  pull_request:
 
 permissions:
   contents: read
@@ -11,6 +11,7 @@ jobs:
     permissions:
       contents: read  # for actions/labeler to determine modified files
       pull-requests: write  # for actions/labeler to add labels to PRs
+      issues: write  # for actions/labeler to create labels that do not exist yet
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
